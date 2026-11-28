@@ -1,0 +1,50 @@
+# --- Secrets and environment ---
+backend/.env
+frontend/.env.local
+.env
+.env.*
+!.env.example
+
+# --- Local data and runtime state (never commit) ---
+backend/ragflow.db
+backend/ragflow.db-journal
+backend/ragflow.db-wal
+backend/ragflow.db-shm
+backend/runtime_settings.json
+backend/runtime_settings.json.tmp
+backend/*.db
+backend/*.log
+backend/server.log
+
+# --- Local model / cache artifacts ---
+backend/.models/
+backend/.cache/
+backend/.fastembed/
+*.onnx
+*.gguf
+*.safetensors
+
+# --- Python ---
+backend/.venv/
+backend/.pip-cache/
+backend/__pycache__/
+backend/**/__pycache__/
+*.py[cod]
+.pytest_cache/
+backend/.pytest_cache/
+
+# --- Frontend ---
+frontend/node_modules/
+frontend/.next/
+frontend/next-env.d.ts
+frontend/next.log
+node_modules/
+next-env.d.ts
+
+# --- Tooling / OS ---
+.ragflow-run/
+.freebuff/
+.DS_Store
+**/.DS_Store
+*.log
+*.pid
