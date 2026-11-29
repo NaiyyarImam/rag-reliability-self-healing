@@ -12,6 +12,7 @@ backend/ragflow.db-wal
 backend/ragflow.db-shm
 backend/runtime_settings.json
 backend/runtime_settings.json.tmp
+backend/backups/
 backend/*.db
 backend/*.log
 backend/server.log

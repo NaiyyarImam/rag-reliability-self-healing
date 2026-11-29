@@ -8,14 +8,18 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from .db import Base, engine, get_db
-from .models import Document, Chunk, QueryRun
+from .models import Document, Chunk, QueryRun, ChunkEmbedding
 from .services.processing import extract_text, chunk_pages
 from .services.retrieval import embed
 from .services.pipeline import ask
 from .services.generation import OllamaUnavailable
 from .services import runtime_settings
+from .services import comparison, migration, rerank, semantic
 from .config import settings
 
+# Additive schema migration (backup verified) runs before metadata creation so
+# the first backup captures the pre-CP3-B database exactly.
+migration.run_migrations(engine)
 Base.metadata.create_all(bind=engine)
 # UI-saved overrides outlive the process; .env remains untouched.
 runtime_settings.apply()
@@ -30,6 +34,14 @@ class AskRequest(BaseModel):
     demo_mode: bool = True
     top_k: int | None = None
 
+class CompareRequest(BaseModel):
+    query: str
+    top_k: int = 5
+    methods: list[str] | None = None
+
+class BackfillRequest(BaseModel):
+    batch_size: int = 64
+
 class SettingsUpdate(BaseModel):
     ollama_url: str
     ollama_model: str
@@ -37,9 +49,17 @@ class SettingsUpdate(BaseModel):
     top_k: int
     similarity_threshold: float
     max_recovery_attempts: int
+    # CP3-B fields are optional so older clients keep working; omitted values
+    # leave the active configuration untouched.
+    retrieval_mode: str | None = None
+    hybrid_weight_lexical: float | None = None
+    hybrid_weight_bm25: float | None = None
+    hybrid_weight_semantic: float | None = None
+    rerank_candidates: int | None = None
+    rerank_enabled: bool | None = None
 
 def current_settings() -> dict:
-    return {"ollama_url":settings.ollama_url,"ollama_model":settings.ollama_model,"embedding_model":settings.embedding_model,"top_k":settings.top_k,"similarity_threshold":settings.similarity_threshold,"max_recovery_attempts":settings.max_recovery_attempts}
+    return {"ollama_url":settings.ollama_url,"ollama_model":settings.ollama_model,"embedding_model":settings.embedding_model,"top_k":settings.top_k,"similarity_threshold":settings.similarity_threshold,"max_recovery_attempts":settings.max_recovery_attempts,"retrieval_mode":settings.retrieval_mode,"hybrid_weight_lexical":settings.hybrid_weight_lexical,"hybrid_weight_bm25":settings.hybrid_weight_bm25,"hybrid_weight_semantic":settings.hybrid_weight_semantic,"rerank_candidates":settings.rerank_candidates,"rerank_enabled":settings.rerank_enabled,"semantic_model":semantic.MODEL_NAME,"rerank_model":rerank.MODEL_NAME}
 
 @app.get("/api/health")
 def health(): return {"status":"ok","mode":"deterministic demo available","model":settings.ollama_model}
@@ -54,6 +74,14 @@ def update_settings(body:SettingsUpdate):
         raise HTTPException(400,"top_k must be positive, recovery attempts non-negative, and threshold between 0 and 1")
     if not body.ollama_url.strip() or not body.ollama_model.strip():
         raise HTTPException(400,"Ollama endpoint and model name are required")
+    if body.retrieval_mode is not None and body.retrieval_mode not in runtime_settings.RETRIEVAL_MODES:
+        raise HTTPException(400,f"retrieval_mode must be one of {', '.join(runtime_settings.RETRIEVAL_MODES)}")
+    for field in ("hybrid_weight_lexical","hybrid_weight_bm25","hybrid_weight_semantic"):
+        value = getattr(body, field)
+        if value is not None and not 0 <= value <= 10:
+            raise HTTPException(400,f"{field} must be between 0 and 10")
+    if body.rerank_candidates is not None and not 5 <= body.rerank_candidates <= 50:
+        raise HTTPException(400,"rerank_candidates must be between 5 and 50")
     runtime_settings.apply(body.model_dump())
     runtime_settings.save()
     return {**current_settings(),"persisted":True,"runtime_settings_file":str(runtime_settings.runtime_settings_path())}
@@ -120,6 +148,9 @@ async def upload_documents(files:list[UploadFile]=File(...),db:Session=Depends(g
 def delete_document(document_id:str,db:Session=Depends(get_db)):
     doc=db.get(Document,document_id)
     if not doc: raise HTTPException(404,"Document not found")
+    chunk_ids=[row[0] for row in db.query(Chunk.id).filter(Chunk.document_id==document_id).all()]
+    if chunk_ids:
+        db.query(ChunkEmbedding).filter(ChunkEmbedding.chunk_id.in_(chunk_ids)).delete(synchronize_session=False)
     db.delete(doc); db.commit(); return {"deleted":document_id}
 
 @app.post("/api/ask")
@@ -127,6 +158,7 @@ def ask_question(request:AskRequest,db:Session=Depends(get_db)):
     if not request.question.strip(): raise HTTPException(400,"Question cannot be empty")
     try: result=ask(db,request.question.strip(),request.demo_mode,request.top_k)
     except OllamaUnavailable as exc: raise HTTPException(503,str(exc))
+    except (semantic.SemanticUnavailable, rerank.RerankUnavailable) as exc: raise HTTPException(503,str(exc))
     db.add(QueryRun(id=result['id'],question=request.question,answer=result['answer'],status=result['reliability']['status'],recovery_attempts=result['recovery_attempts'],validated=result['validated']))
     db.commit(); return result
 
@@ -155,6 +187,46 @@ def stats(db:Session=Depends(get_db)):
             "status_breakdown":[{"status":s,"count":c} for s,c in sorted(breakdown.items(), key=lambda item:(-item[1],item[0]))],
             "average_chunks_per_document":round(chunks/docs,1) if docs else 0,
             "latest_run_at":latest.isoformat() if latest else None}
+
+@app.get("/api/retrieval/status")
+def retrieval_status(db:Session=Depends(get_db)):
+    """Live retrieval configuration, corpus and embedding index state."""
+    return {"corpus":{"documents":db.query(Document).count(),"chunks":db.query(Chunk).count()},
+            "embeddings":semantic.embedding_status(db),
+            "models":{"embedding":semantic.model_info(),"rerank":rerank.model_info()},
+            "config":{"retrieval_mode":settings.retrieval_mode,"top_k":settings.top_k,
+                      "weights":{"lexical":settings.hybrid_weight_lexical,"bm25":settings.hybrid_weight_bm25,"semantic":settings.hybrid_weight_semantic},
+                      "rerank_candidates":settings.rerank_candidates,"rrf_k":comparison.hybrid.RRF_K},
+            "methods":comparison.METHOD_SPECS,
+            "database":migration.database_info(engine)}
+
+@app.post("/api/retrieval/compare")
+def retrieval_compare(request:CompareRequest,db:Session=Depends(get_db)):
+    """Run the five retrieval methods over the same query and chunk corpus."""
+    query=request.query.strip()
+    if not query: raise HTTPException(400,"Query cannot be empty")
+    if not 1 <= request.top_k <= 20: raise HTTPException(400,"top_k must be between 1 and 20")
+    unknown=set(request.methods or []) - set(comparison.METHOD_IDS)
+    if unknown: raise HTTPException(400,f"Unknown retrieval method(s): {', '.join(sorted(unknown))}")
+    return comparison.compare(db,query,request.top_k,request.methods,
+                              weights={"lexical":settings.hybrid_weight_lexical,"bm25":settings.hybrid_weight_bm25,"semantic":settings.hybrid_weight_semantic},
+                              rerank_candidates=settings.rerank_candidates)
+
+@app.post("/api/embeddings/backfill")
+def embeddings_backfill(request:BackfillRequest,db:Session=Depends(get_db)):
+    """Resumable batched embedding build; each committed batch is durable."""
+    if not 1 <= request.batch_size <= 256: raise HTTPException(400,"batch_size must be between 1 and 256")
+    try: stats=semantic.ensure_embeddings(db,request.batch_size)
+    except semantic.SemanticUnavailable as exc: raise HTTPException(503,str(exc))
+    return {**stats,"status":semantic.embedding_status(db)}
+
+@app.get("/api/retrieval/questions")
+def retrieval_questions(db:Session=Depends(get_db)):
+    """Distinct questions already stored, for a real comparison query picker."""
+    seen:list[str]=[]
+    for (question,) in db.query(QueryRun.question).order_by(QueryRun.created_at.desc()).limit(60).all():
+        if question not in seen: seen.append(question)
+    return [{"question":q} for q in seen[:20]]
 
 @app.post("/api/demo/seed")
 def seed_demo(db:Session=Depends(get_db)):

@@ -10,6 +10,14 @@ class Settings(BaseSettings):
     top_k: int = 5
     similarity_threshold: float = 0.08
     max_recovery_attempts: int = 2
+    # CP3-B retrieval configuration. The default keeps the pre-existing
+    # lexical behaviour so stored runs and tests remain reproducible.
+    retrieval_mode: str = "lexical"
+    hybrid_weight_lexical: float = 1.0
+    hybrid_weight_bm25: float = 1.0
+    hybrid_weight_semantic: float = 1.0
+    rerank_candidates: int = 20
+    rerank_enabled: bool = True
     # UI-saved overrides live here, never in .env.
     runtime_settings_path: str = "runtime_settings.json"
 

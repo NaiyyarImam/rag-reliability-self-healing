@@ -227,14 +227,19 @@ export default function WorkspacePage() {
           </Card>
 
           {lastRun?.chunks.length ? (
-            <Card title="Retrieved evidence" description="Highest lexical-similarity passages returned for this answer.">
+            <Card
+              title="Retrieved evidence"
+              description={`Passages returned for this answer by the ${lastRun.retrieval_mode ?? 'lexical'} method, with the score that method produced.`}
+            >
               {lastRun.chunks.map((chunk, index) => (
                 <div className="source" key={chunk.chunk_id}>
                   <div className="source-head">
                     <span className="source-index">[{index + 1}]</span>
                     <span className="source-name">{chunk.document_name}</span>
                     {chunk.page ? <Badge tone="neutral">page {chunk.page}</Badge> : null}
-                    <span className="right mono">score {chunk.score.toFixed(3)}</span>
+                    <span className="right mono">
+                      {chunk.retrieval_method ?? 'lexical'} · {chunk.score.toFixed(3)}
+                    </span>
                   </div>
                   <div className="source-text">{chunk.text}</div>
                 </div>
@@ -278,6 +283,13 @@ export default function WorkspacePage() {
                   <div className="grow">
                     <div className="row-title">Recovery bound</div>
                     <div className="row-meta">{settings?.max_recovery_attempts ?? 0} attempts maximum</div>
+                  </div>
+                </div>
+                <div className="list-row">
+                  <Layers size={14} color="#8492a9" aria-hidden />
+                  <div className="grow">
+                    <div className="row-title">Retrieval method</div>
+                    <div className="row-meta mono">{settings?.retrieval_mode ?? 'lexical'}</div>
                   </div>
                 </div>
               </div>

@@ -34,6 +34,20 @@ const COMPARE_KEYS = [
   'top_k',
   'similarity_threshold',
   'max_recovery_attempts',
+  'retrieval_mode',
+  'hybrid_weight_lexical',
+  'hybrid_weight_bm25',
+  'hybrid_weight_semantic',
+  'rerank_candidates',
+  'rerank_enabled',
+] as const;
+
+const RETRIEVAL_MODES = [
+  { value: 'lexical', label: 'Lexical cosine (baseline)' },
+  { value: 'bm25', label: 'BM25 (IDF + length normalisation)' },
+  { value: 'semantic', label: 'Semantic (FastEmbed ONNX)' },
+  { value: 'hybrid', label: 'Hybrid RRF (lexical + BM25 + semantic)' },
+  { value: 'hybrid_rerank', label: 'Hybrid + cross-encoder rerank' },
 ] as const;
 
 export default function SettingsPage() {
@@ -115,6 +129,7 @@ export default function SettingsPage() {
   const thresholdFill = `${Math.min(100, (form.similarity_threshold / 0.5) * 100)}%`;
   const topKFill = `${((form.top_k - 1) / 14) * 100}%`;
   const recoveryFill = `${(form.max_recovery_attempts / 5) * 100}%`;
+  const rerankFill = `${(((form.rerank_candidates ?? 20) - 5) / 45) * 100}%`;
 
   return (
     <>
@@ -204,6 +219,113 @@ export default function SettingsPage() {
             </div>
           </Card>
 
+          <Card
+            title="Retrieval strategy"
+            description="The method the pipeline uses for new questions. The Retrieval Lab always runs all five independently."
+          >
+            <div className="stack" style={{ gap: 14 }}>
+              <Field
+                label="Active retrieval method"
+                htmlFor="retrieval-mode"
+                help="Semantic, hybrid and reranked modes read the vector index; build it from the Retrieval Lab."
+              >
+                <select
+                  id="retrieval-mode"
+                  className="input select"
+                  value={form.retrieval_mode ?? 'lexical'}
+                  onChange={(event) =>
+                    update({ retrieval_mode: event.target.value as Settings['retrieval_mode'] })
+                  }
+                >
+                  {RETRIEVAL_MODES.map((mode) => (
+                    <option value={mode.value} key={mode.value}>
+                      {mode.label}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+
+              <div className="grid-3" style={{ gap: 10 }}>
+                {(
+                  [
+                    ['hybrid_weight_lexical', 'Lexical weight'],
+                    ['hybrid_weight_bm25', 'BM25 weight'],
+                    ['hybrid_weight_semantic', 'Semantic weight'],
+                  ] as const
+                ).map(([key, label]) => (
+                  <Field label={label} htmlFor={key} key={key}>
+                    <input
+                      id={key}
+                      className="input"
+                      type="number"
+                      min={0}
+                      max={10}
+                      step={0.1}
+                      value={form[key] ?? 1}
+                      onChange={(event) =>
+                        update({ [key]: Math.max(0, Math.min(10, Number(event.target.value) || 0)) })
+                      }
+                    />
+                  </Field>
+                ))}
+              </div>
+
+              <Field
+                label={`Rerank candidates · ${form.rerank_candidates ?? 20}`}
+                htmlFor="rerank-candidates"
+                help="Hybrid candidates sent to the local cross-encoder before the final top-K is cut."
+              >
+                <input
+                  id="rerank-candidates"
+                  className="input"
+                  type="range"
+                  min={5}
+                  max={50}
+                  step={5}
+                  value={form.rerank_candidates ?? 20}
+                  style={{ background: `linear-gradient(90deg, var(--accent) ${rerankFill}, #1b2638 ${rerankFill})` }}
+                  onChange={(event) => update({ rerank_candidates: Number(event.target.value) })}
+                />
+              </Field>
+
+              <Switch
+                checked={form.rerank_enabled ?? true}
+                onChange={(next) => update({ rerank_enabled: next })}
+                label="Rerank hybrid candidates"
+                description="Applies when the mode is Hybrid RRF. “Hybrid + rerank” always reranks; the Retrieval Lab always runs both versions."
+              />
+
+              <div className="list">
+                <div className="list-row">
+                  <Cpu size={14} color="#8492a9" aria-hidden />
+                  <div className="grow">
+                    <div className="row-title">Semantic embedding model</div>
+                    <div className="row-meta mono">
+                      {form.semantic_model ?? 'BAAI/bge-small-en-v1.5'}
+                    </div>
+                  </div>
+                  <Badge tone="accent">384-d</Badge>
+                </div>
+                <div className="list-row">
+                  <Cpu size={14} color="#8492a9" aria-hidden />
+                  <div className="grow">
+                    <div className="row-title">Rerank model</div>
+                    <div className="row-meta mono">
+                      {form.rerank_model ?? 'Xenova/ms-marco-MiniLM-L-6-v2'}
+                    </div>
+                  </div>
+                  <Badge tone="neutral">cross-encoder</Badge>
+                </div>
+              </div>
+
+              <p className="note">
+                Models are fixed by the build, so this field is read-only; changing one requires a
+                new embedding backfill. Weights apply to hybrid rank fusion only — raw scores from
+                different methods are not comparable, and no method is claimed to be more accurate.
+              </p>
+            </div>
+          </Card>
+
           <Card title="Retrieval and recovery" description="Applied to the next question; no restart required.">
             <div className="stack" style={{ gap: 18 }}>
               <Field label={`Top K retrieval · ${form.top_k}`} htmlFor="top-k" help="Maximum chunks passed to validation and generation.">
@@ -255,9 +377,9 @@ export default function SettingsPage() {
               </Field>
 
               <Field
-                label="Embedding backend"
+                label="Lexical index label"
                 htmlFor="embedding-model"
-                help="The lexical index is active. FastEmbed ONNX semantic embeddings arrive in a later checkpoint with lexical fallback."
+                help="Legacy label stored with each chunk's bag-of-words vector. Semantic vectors live in chunk_embeddings (BAAI/bge-small-en-v1.5, 384-d) and are managed from the Retrieval Lab."
               >
                 <input id="embedding-model" className="input" value={form.embedding_model} readOnly />
               </Field>
@@ -360,8 +482,8 @@ export default function SettingsPage() {
                 </div>
               </div>
               <p className="note">
-                Saving writes all six values atomically, so the next startup restores them without
-                editing environment files or committing secrets.
+                Saving writes every configured value atomically, so the next startup restores them
+                without editing environment files or committing secrets.
               </p>
               <div>
                 <Button

@@ -1,12 +1,49 @@
 import uuid
+
+from . import bm25, hybrid, rerank, semantic
 from .retrieval import retrieve, terms
 from .validation import validate_context, extract_claims, verify_claims
 from .generation import generate
 from ..config import settings
 
+
+def hybrid_weights() -> dict:
+    return {
+        "lexical": settings.hybrid_weight_lexical,
+        "bm25": settings.hybrid_weight_bm25,
+        "semantic": settings.hybrid_weight_semantic,
+    }
+
+
+def fetch(db, question: str, k: int):
+    """Retrieve with the configured method.
+
+    ``lexical`` remains the default so behaviour is unchanged until the user
+    selects another method. Semantic modes build any missing vectors on demand
+    (resumable, batched) instead of silently falling back to lexical results.
+    """
+    mode = settings.retrieval_mode
+    if mode == "bm25":
+        return bm25.search(db, question, k)
+    if mode == "semantic":
+        hits, _build = semantic.search(db, question, k, ensure=True)
+        return hits
+    if mode == "hybrid":
+        hits = hybrid.search(db, question, k, weights=hybrid_weights())
+        if settings.rerank_enabled:
+            return rerank.rerank(question, hits, k)
+        return hits
+    if mode == "hybrid_rerank":
+        candidates = hybrid.search(
+            db, question, max(k, settings.rerank_candidates), weights=hybrid_weights()
+        )
+        return rerank.rerank(question, candidates, k)
+    return retrieve(db, question, k, settings.similarity_threshold)
+
+
 def ask(db, question: str, demo_mode: bool = True, top_k: int | None = None):
-    logs=[{"attempt":0,"stage":"retrieval","message":"Initial retrieval started."}]
-    k=top_k or settings.top_k; chunks=retrieve(db,question,k,settings.similarity_threshold)
+    logs=[{"attempt":0,"stage":"retrieval","message":f"Initial retrieval started using the {settings.retrieval_mode} method."}]
+    k=top_k or settings.top_k; chunks=fetch(db,question,k)
     context=validate_context(question,chunks)
     logs.append({"attempt":0,"stage":"context_validation","message":f"Retrieved {len(chunks)} chunks; lexical coverage {context['query_term_coverage']}."})
     attempts=0
@@ -14,7 +51,7 @@ def ask(db, question: str, demo_mode: bool = True, top_k: int | None = None):
         attempts+=1
         reformulated=question + " policy requirement effective session year attendance"
         logs.append({"attempt":attempts,"stage":"reformulation","message":"Expanded query with policy, requirement, effective session, year, and attendance terms."})
-        more=retrieve(db,reformulated,k+attempts,settings.similarity_threshold)
+        more=fetch(db,reformulated,k+attempts)
         ids={c['chunk_id'] for c in chunks}; added=[c for c in more if c['chunk_id'] not in ids]
         chunks=(chunks+added)[:k+attempts]
         context=validate_context(question,chunks)
@@ -44,7 +81,7 @@ def ask(db, question: str, demo_mode: bool = True, top_k: int | None = None):
                 failed=" ".join(item["claim"] for item in verification if item["label"]!="Supported")
                 reformulated=question+" "+" ".join(terms(failed))
                 logs.append({"attempt":attempts,"stage":"reformulation","message":"Reformulated the question around claims that lacked full evidence support."})
-                more=retrieve(db,reformulated,k+attempts,settings.similarity_threshold)
+                more=fetch(db,reformulated,k+attempts)
                 ids={c["chunk_id"] for c in chunks}; added=[c for c in more if c["chunk_id"] not in ids]
                 chunks=(chunks+added)[:k+attempts]
                 context=validate_context(question,chunks)
@@ -74,4 +111,4 @@ def ask(db, question: str, demo_mode: bool = True, top_k: int | None = None):
             validated=bool(verification) and all(x["label"]=="Supported" for x in verification)
             status="HIGH" if validated else "MODERATE" if supported or any(x["label"]=="Partially Supported" for x in verification) else "LOW"
             logs.append({"attempt":attempts,"stage":"verification","message":f"Verified {supported} supported and {unsupported} unsupported claims; labels are heuristic."})
-    return {"id":str(uuid.uuid4()),"question":question,"answer":answer,"provider":provider,"chunks":chunks,"context_validation":context,"claims":verification,"reliability":{"status":status,"evidence_coverage":round(sum(x['label'] in ('Supported','Partially Supported') for x in verification)/max(1,len(verification)),3) if verification else 0,"supported_claim_count":sum(x['label']=='Supported' for x in verification),"unsupported_claim_count":sum(x['label']=='Unsupported' for x in verification),"contradicted_claim_count":len(context['contradiction_candidates'])+sum(x['label']=='Contradicted' for x in verification),"verification_status":"conflict_detected" if context['contradiction_candidates'] else "heuristic" if verification else "not_applicable"},"recovery_attempts":attempts,"recovery_log":logs,"validated":validated}
+    return {"id":str(uuid.uuid4()),"question":question,"answer":answer,"provider":provider,"chunks":chunks,"context_validation":context,"claims":verification,"reliability":{"status":status,"evidence_coverage":round(sum(x['label'] in ('Supported','Partially Supported') for x in verification)/max(1,len(verification)),3) if verification else 0,"supported_claim_count":sum(x['label']=='Supported' for x in verification),"unsupported_claim_count":sum(x['label']=='Unsupported' for x in verification),"contradicted_claim_count":len(context['contradiction_candidates'])+sum(x['label']=='Contradicted' for x in verification),"verification_status":"conflict_detected" if context['contradiction_candidates'] else "heuristic" if verification else "not_applicable"},"recovery_attempts":attempts,"recovery_log":logs,"validated":validated,"retrieval_mode":settings.retrieval_mode}

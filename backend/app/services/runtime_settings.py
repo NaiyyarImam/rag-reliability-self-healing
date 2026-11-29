@@ -23,7 +23,15 @@ PERSISTED_FIELDS: tuple[str, ...] = (
     "top_k",
     "similarity_threshold",
     "max_recovery_attempts",
+    "retrieval_mode",
+    "hybrid_weight_lexical",
+    "hybrid_weight_bm25",
+    "hybrid_weight_semantic",
+    "rerank_candidates",
+    "rerank_enabled",
 )
+
+RETRIEVAL_MODES = ("lexical", "bm25", "semantic", "hybrid", "hybrid_rerank")
 
 # Snapshot of the values the process started with (.env + code defaults), so a
 # reset can return to deployment configuration instead of guessing.
@@ -53,6 +61,18 @@ def _clean(data: dict) -> dict:
     if isinstance(data.get("max_recovery_attempts"), int) and not isinstance(data.get("max_recovery_attempts"), bool):
         if 0 <= data["max_recovery_attempts"] <= 10:
             clean["max_recovery_attempts"] = data["max_recovery_attempts"]
+    if isinstance(data.get("retrieval_mode"), str) and data["retrieval_mode"] in RETRIEVAL_MODES:
+        clean["retrieval_mode"] = data["retrieval_mode"]
+    for field in ("hybrid_weight_lexical", "hybrid_weight_bm25", "hybrid_weight_semantic"):
+        value = data.get(field)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            if 0.0 <= float(value) <= 10.0:
+                clean[field] = float(value)
+    if isinstance(data.get("rerank_candidates"), int) and not isinstance(data.get("rerank_candidates"), bool):
+        if 5 <= data["rerank_candidates"] <= 50:
+            clean["rerank_candidates"] = data["rerank_candidates"]
+    if isinstance(data.get("rerank_enabled"), bool):
+        clean["rerank_enabled"] = data["rerank_enabled"]
     return clean
 
 

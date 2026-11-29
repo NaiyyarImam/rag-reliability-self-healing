@@ -2,8 +2,13 @@ import type {
   AskResult,
   DocumentDetail,
   DocumentRow,
+  EmbeddingBuild,
+  EmbeddingStatus,
   HistoryRow,
   OllamaStatus,
+  RetrievalComparison,
+  RetrievalMode,
+  RetrievalStatus,
   Settings,
   Stats,
 } from './types';
@@ -69,4 +74,22 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   resetSettings: () => request<Settings>('/api/settings/reset', { method: 'POST' }),
+  retrievalStatus: () => request<RetrievalStatus>('/api/retrieval/status'),
+  retrievalQuestions: () => request<{ question: string }[]>('/api/retrieval/questions'),
+  compareRetrieval: (payload: {
+    query: string;
+    top_k: number;
+    methods?: RetrievalMode[];
+  }) =>
+    request<RetrievalComparison>('/api/retrieval/compare', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  backfillEmbeddings: (batch_size = 64) =>
+    request<EmbeddingBuild & { status: EmbeddingStatus }>('/api/embeddings/backfill', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ batch_size }),
+    }),
 };

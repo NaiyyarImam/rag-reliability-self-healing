@@ -179,6 +179,12 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       top_k: next.top_k,
       similarity_threshold: next.similarity_threshold,
       max_recovery_attempts: next.max_recovery_attempts,
+      retrieval_mode: next.retrieval_mode,
+      hybrid_weight_lexical: next.hybrid_weight_lexical,
+      hybrid_weight_bm25: next.hybrid_weight_bm25,
+      hybrid_weight_semantic: next.hybrid_weight_semantic,
+      rerank_candidates: next.rerank_candidates,
+      rerank_enabled: next.rerank_enabled,
     });
     setSettings(saved);
     void retryOllama();

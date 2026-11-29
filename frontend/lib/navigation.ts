@@ -37,7 +37,7 @@ export const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
       { href: '/live', label: 'Live Intelligence', icon: Sparkles, tag: 'trace', keywords: 'pipeline stages log' },
       { href: '/verification', label: 'Claim Verification', icon: ShieldCheck, keywords: 'claims evidence support' },
       { href: '/recovery', label: 'Recovery Monitor', icon: RefreshCw, keywords: 'retry abstention' },
-      { href: '/comparison', label: 'RAG Comparison', icon: ArrowLeftRight, tag: 'planned', keywords: 'baseline arena' },
+      { href: '/comparison', label: 'Retrieval Lab', icon: ArrowLeftRight, tag: 'lab', keywords: 'bm25 semantic hybrid rerank comparison laboratory' },
     ],
   },
   {

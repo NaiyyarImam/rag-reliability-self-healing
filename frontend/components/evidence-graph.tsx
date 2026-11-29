@@ -25,8 +25,9 @@ function modeLabel(provider: string, model?: string | null): string {
 /**
  * Claim → evidence → source graph built only from the API response.
  *
- * Document and page nodes are real chunk metadata. Retrieval signals beyond the
- * current lexical score are shown as unavailable until hybrid retrieval ships.
+ * Document and page nodes are real chunk metadata. Score chips show whatever the
+ * configured retrieval method actually recorded for that chunk — nothing is
+ * filled in for signals the run did not produce.
  */
 export function EvidenceGraph({ run, model }: { run: AskResult; model?: string | null }) {
   const [selected, setSelected] = useState(0);
@@ -174,20 +175,49 @@ export function EvidenceGraph({ run, model }: { run: AskResult; model?: string |
                 </div>
                 <div className="row-wrap" style={{ marginTop: 10 }}>
                   <span className="chip">
+                    Method <b>{evidence.retrieval_method ?? 'lexical'}</b>
+                  </span>
+                  <span className="chip">
+                    Rank <b>#{evidence.rank ?? '—'}</b>
+                  </span>
+                  <span className="chip">
                     Retrieval score <b>{evidence.score.toFixed(3)}</b>
                   </span>
-                  <span className="chip">
-                    Method <b>lexical cosine</b>
-                  </span>
-                  <span className="chip">
-                    BM25 <b>not available yet</b>
-                  </span>
-                  <span className="chip">
-                    Semantic <b>not available yet</b>
-                  </span>
-                  <span className="chip">
-                    Rerank <b>not available yet</b>
-                  </span>
+                  {typeof evidence.lexical_score === 'number' ? (
+                    <span className="chip">
+                      Lexical <b>{evidence.lexical_score.toFixed(3)}</b>
+                    </span>
+                  ) : null}
+                  {typeof evidence.bm25_score === 'number' ? (
+                    <span className="chip">
+                      BM25 <b>{evidence.bm25_score.toFixed(2)}</b>
+                    </span>
+                  ) : null}
+                  {typeof evidence.semantic_score === 'number' ? (
+                    <span className="chip">
+                      Semantic <b>{evidence.semantic_score.toFixed(3)}</b>
+                    </span>
+                  ) : null}
+                  {typeof evidence.hybrid_score === 'number' ? (
+                    <span className="chip">
+                      Hybrid RRF <b>{evidence.hybrid_score.toFixed(4)}</b>
+                    </span>
+                  ) : null}
+                  {typeof evidence.rerank_score === 'number' ? (
+                    <span className="chip">
+                      Rerank logit <b>{evidence.rerank_score.toFixed(2)}</b>
+                    </span>
+                  ) : null}
+                  {evidence.component_ranks ? (
+                    <span className="chip">
+                      Component ranks{' '}
+                      <b>
+                        L {evidence.component_ranks.lexical ?? '—'} · B{' '}
+                        {evidence.component_ranks.bm25 ?? '—'} · S{' '}
+                        {evidence.component_ranks.semantic ?? '—'}
+                      </b>
+                    </span>
+                  ) : null}
                 </div>
               </>
             ) : (

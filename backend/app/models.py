@@ -1,5 +1,5 @@
 from datetime import datetime, UTC
-from sqlalchemy import String, Text, Integer, Float, DateTime, ForeignKey, Boolean
+from sqlalchemy import String, Text, Integer, Float, DateTime, ForeignKey, Boolean, LargeBinary
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from .db import Base
 
@@ -20,6 +20,23 @@ class Chunk(Base):
     page: Mapped[int | None] = mapped_column(Integer, nullable=True)
     vector: Mapped[str] = mapped_column(Text)
     document: Mapped[Document] = relationship(back_populates="chunks")
+
+class ChunkEmbedding(Base):
+    """Additive CP3-B table: dense vector per chunk and embedding model.
+
+    Kept separate from ``chunks`` so the original schema and every existing row
+    stay untouched by the semantic index.
+    """
+
+    __tablename__ = "chunk_embeddings"
+    chunk_id: Mapped[str] = mapped_column(
+        ForeignKey("chunks.id", ondelete="CASCADE"), primary_key=True
+    )
+    model: Mapped[str] = mapped_column(String, primary_key=True)
+    dim: Mapped[int] = mapped_column(Integer)
+    vector: Mapped[bytes] = mapped_column(LargeBinary)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=lambda: datetime.now(UTC))
+
 
 class QueryRun(Base):
     __tablename__ = "query_runs"
