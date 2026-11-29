@@ -34,6 +34,10 @@ const COMPARE_KEYS = [
   'top_k',
   'similarity_threshold',
   'max_recovery_attempts',
+  'max_recovery_additional_chunks',
+  'max_recovery_seconds',
+  'min_evidence_threshold',
+  'recovery_retrieval_mode',
   'retrieval_mode',
   'hybrid_weight_lexical',
   'hybrid_weight_bm25',
@@ -129,6 +133,9 @@ export default function SettingsPage() {
   const thresholdFill = `${Math.min(100, (form.similarity_threshold / 0.5) * 100)}%`;
   const topKFill = `${((form.top_k - 1) / 14) * 100}%`;
   const recoveryFill = `${(form.max_recovery_attempts / 5) * 100}%`;
+  const chunkFill = `${((form.max_recovery_additional_chunks ?? 8) / 20) * 100}%`;
+  const timeFill = `${((form.max_recovery_seconds ?? 8) / 30) * 100}%`;
+  const evidenceFill = `${(form.min_evidence_threshold ?? 0.6) * 100}%`;
   const rerankFill = `${(((form.rerank_candidates ?? 20) - 5) / 45) * 100}%`;
 
   return (
@@ -374,6 +381,82 @@ export default function SettingsPage() {
                   style={{ background: `linear-gradient(90deg, var(--accent) ${recoveryFill}, #1b2638 ${recoveryFill})` }}
                   onChange={(event) => update({ max_recovery_attempts: Number(event.target.value) })}
                 />
+              </Field>
+
+              <div className="divider" />
+
+              <Field
+                label={`Additional recovery chunks · ${form.max_recovery_additional_chunks ?? 8}`}
+                htmlFor="recovery-chunks"
+                help="Maximum unique passages that claim recovery may add in one run. Duplicate passages never count."
+              >
+                <input
+                  id="recovery-chunks"
+                  className="input"
+                  type="range"
+                  min={0}
+                  max={20}
+                  value={form.max_recovery_additional_chunks ?? 8}
+                  style={{ background: `linear-gradient(90deg, var(--accent) ${chunkFill}, #1b2638 ${chunkFill})` }}
+                  onChange={(event) => update({ max_recovery_additional_chunks: Number(event.target.value) })}
+                />
+              </Field>
+
+              <Field
+                label={`Recovery time limit · ${(form.max_recovery_seconds ?? 8).toFixed(1)}s`}
+                htmlFor="recovery-seconds"
+                help="Wall-clock deadline shared by every recovery action in a run. No retry starts after it expires."
+              >
+                <input
+                  id="recovery-seconds"
+                  className="input"
+                  type="range"
+                  min={0.5}
+                  max={30}
+                  step={0.5}
+                  value={form.max_recovery_seconds ?? 8}
+                  style={{ background: `linear-gradient(90deg, var(--accent) ${timeFill}, #1b2638 ${timeFill})` }}
+                  onChange={(event) => update({ max_recovery_seconds: Number(event.target.value) })}
+                />
+              </Field>
+
+              <Field
+                label={`Minimum evidence threshold · ${(form.min_evidence_threshold ?? 0.6).toFixed(2)}`}
+                htmlFor="min-evidence"
+                help="A supported claim below this evidence-strength threshold is not return-eligible. It is a gate, not proof of factual correctness."
+              >
+                <input
+                  id="min-evidence"
+                  className="input"
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  value={form.min_evidence_threshold ?? 0.6}
+                  style={{ background: `linear-gradient(90deg, var(--accent) ${evidenceFill}, #1b2638 ${evidenceFill})` }}
+                  onChange={(event) => update({ min_evidence_threshold: Number(event.target.value) })}
+                />
+              </Field>
+
+              <Field
+                label="Recovery retrieval method"
+                htmlFor="recovery-mode"
+                help="Method used only for targeted claim recovery. The default hybrid + rerank uses the existing retrieval stack and records any reranker fallback."
+              >
+                <select
+                  id="recovery-mode"
+                  className="input select"
+                  value={form.recovery_retrieval_mode ?? 'hybrid_rerank'}
+                  onChange={(event) =>
+                    update({ recovery_retrieval_mode: event.target.value as Settings['recovery_retrieval_mode'] })
+                  }
+                >
+                  {RETRIEVAL_MODES.map((mode) => (
+                    <option value={mode.value} key={mode.value}>
+                      {mode.label}
+                    </option>
+                  ))}
+                </select>
               </Field>
 
               <Field

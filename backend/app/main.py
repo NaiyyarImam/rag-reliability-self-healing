@@ -7,9 +7,13 @@ import httpx
 from fastapi import FastAPI, Depends, UploadFile, File, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 from .db import Base, engine, get_db
-from .models import Document, Chunk, QueryRun, ChunkEmbedding, Claim, ClaimEvidence, EvidenceConflict
+from .models import (
+    Document, Chunk, QueryRun, ChunkEmbedding, Claim, ClaimEvidence, EvidenceConflict,
+    RecoveryAttempt, RunDecision,
+)
 from .services.processing import extract_text, chunk_pages
 from .services.retrieval import embed
 from .services.pipeline import ask
@@ -17,6 +21,10 @@ from .services.generation import OllamaUnavailable
 from .services import runtime_settings
 from .services import comparison, migration, rerank, semantic
 from .config import settings
+
+# Internal marker for claims retained only to keep a recovery attempt's claim
+# reference valid after live regeneration replaced the answer's claim set.
+ATTEMPT_SNAPSHOT_KIND="recovery_attempt_snapshot"
 
 # Additive schema migration (backup verified) runs before metadata creation so
 # the first backup captures the pre-CP3-B database exactly.
@@ -50,6 +58,11 @@ class SettingsUpdate(BaseModel):
     top_k: int
     similarity_threshold: float
     max_recovery_attempts: int
+    # CP3-D recovery limits are optional for compatibility with older clients.
+    max_recovery_additional_chunks: int | None = None
+    max_recovery_seconds: float | None = None
+    min_evidence_threshold: float | None = None
+    recovery_retrieval_mode: str | None = None
     # CP3-B fields are optional so older clients keep working; omitted values
     # leave the active configuration untouched.
     retrieval_mode: str | None = None
@@ -60,7 +73,7 @@ class SettingsUpdate(BaseModel):
     rerank_enabled: bool | None = None
 
 def current_settings() -> dict:
-    return {"ollama_url":settings.ollama_url,"ollama_model":settings.ollama_model,"embedding_model":settings.embedding_model,"top_k":settings.top_k,"similarity_threshold":settings.similarity_threshold,"max_recovery_attempts":settings.max_recovery_attempts,"retrieval_mode":settings.retrieval_mode,"hybrid_weight_lexical":settings.hybrid_weight_lexical,"hybrid_weight_bm25":settings.hybrid_weight_bm25,"hybrid_weight_semantic":settings.hybrid_weight_semantic,"rerank_candidates":settings.rerank_candidates,"rerank_enabled":settings.rerank_enabled,"semantic_model":semantic.MODEL_NAME,"rerank_model":rerank.MODEL_NAME}
+    return {"ollama_url":settings.ollama_url,"ollama_model":settings.ollama_model,"embedding_model":settings.embedding_model,"top_k":settings.top_k,"similarity_threshold":settings.similarity_threshold,"max_recovery_attempts":settings.max_recovery_attempts,"max_recovery_additional_chunks":settings.max_recovery_additional_chunks,"max_recovery_seconds":settings.max_recovery_seconds,"min_evidence_threshold":settings.min_evidence_threshold,"recovery_retrieval_mode":settings.recovery_retrieval_mode,"retrieval_mode":settings.retrieval_mode,"hybrid_weight_lexical":settings.hybrid_weight_lexical,"hybrid_weight_bm25":settings.hybrid_weight_bm25,"hybrid_weight_semantic":settings.hybrid_weight_semantic,"rerank_candidates":settings.rerank_candidates,"rerank_enabled":settings.rerank_enabled,"semantic_model":semantic.MODEL_NAME,"rerank_model":rerank.MODEL_NAME}
 
 @app.get("/api/health")
 def health(): return {"status":"ok","mode":"deterministic demo available","model":settings.ollama_model}
@@ -77,6 +90,14 @@ def update_settings(body:SettingsUpdate):
         raise HTTPException(400,"Ollama endpoint and model name are required")
     if body.retrieval_mode is not None and body.retrieval_mode not in runtime_settings.RETRIEVAL_MODES:
         raise HTTPException(400,f"retrieval_mode must be one of {', '.join(runtime_settings.RETRIEVAL_MODES)}")
+    if body.recovery_retrieval_mode is not None and body.recovery_retrieval_mode not in runtime_settings.RETRIEVAL_MODES:
+        raise HTTPException(400,f"recovery_retrieval_mode must be one of {', '.join(runtime_settings.RETRIEVAL_MODES)}")
+    if body.max_recovery_additional_chunks is not None and not 0 <= body.max_recovery_additional_chunks <= 50:
+        raise HTTPException(400,"max_recovery_additional_chunks must be between 0 and 50")
+    if body.max_recovery_seconds is not None and not 0.1 <= body.max_recovery_seconds <= 120:
+        raise HTTPException(400,"max_recovery_seconds must be between 0.1 and 120")
+    if body.min_evidence_threshold is not None and not 0 <= body.min_evidence_threshold <= 1:
+        raise HTTPException(400,"min_evidence_threshold must be between 0 and 1")
     for field in ("hybrid_weight_lexical","hybrid_weight_bm25","hybrid_weight_semantic"):
         value = getattr(body, field)
         if value is not None and not 0 <= value <= 10:
@@ -182,8 +203,85 @@ def persist_verification(db:Session, result:dict) -> None:
                                 detail_json=json.dumps(conflict)))
 
 
+def persist_recovery(db:Session, result:dict) -> None:
+    """Store every bounded attempt and the final explainable decision.
+
+    Recovery rows reference persisted claim ids. Complete before/after claim
+    snapshots, retrieved candidate metadata and the budget snapshot are kept as
+    JSON so the monitor never reconstructs an event from current data. When a
+    live regeneration replaces the answer's claim set, the attempted claim is
+    persisted as an internal audit snapshot so the attempt never points at a
+    deleted id. Snapshot claims are excluded from verification views and stats.
+    """
+    for event in result.get('recovery_events',[]):
+        if not event.get('claim_id'):
+            continue
+        if db.get(Claim, event['claim_id']) is None:
+            before = event.get('before') or {}
+            db.add(Claim(
+                id=event['claim_id'], run_id=result['id'],
+                ordinal=before.get('index', 0), text=event.get('claim_text', ''),
+                source_sentence=before.get('source_sentence', event.get('claim_text', '')),
+                kind=ATTEMPT_SNAPSHOT_KIND, status=event.get('before_status', ''),
+                method=before.get('method', 'rule_based_evidence_v1'),
+                evidence_strength=event.get('before_strength', 0.0),
+                explanation=before.get('explanation', ''),
+                attributes_json=json.dumps(before.get('attributes', {})),
+            ))
+        db.add(RecoveryAttempt(
+            id=str(uuid.uuid4()),run_id=result['id'],claim_id=event['claim_id'],
+            claim_text=event.get('claim_text',''),attempt_number=event['attempt_number'],
+            trigger_status=event.get('trigger_status',''),query=event['query'],
+            query_strategy=event.get('query_strategy',''),retrieval_mode=event.get('retrieval_mode',''),
+            retrieved_json=json.dumps(event.get('retrieved',[])),
+            added_chunk_ids_json=json.dumps(event.get('added_chunk_ids',[])),
+            before_json=json.dumps(event.get('before',{})),after_json=json.dumps(event.get('after',{})),
+            before_status=event.get('before_status',''),after_status=event.get('after_status',''),
+            before_strength=event.get('before_strength',0.0),after_strength=event.get('after_strength',0.0),
+            recovered=bool(event.get('recovered')),decision=event.get('decision',''),
+            duration_ms=event.get('duration_ms',0.0),failure_reason=event.get('failure_reason'),
+            budget_json=json.dumps(event.get('budget',{})),
+        ))
+    decision=result.get('final_decision')
+    if decision:
+        db.add(RunDecision(
+            run_id=result['id'],decision=decision.get('decision','ABSTAIN'),
+            reason=decision.get('reason',''),
+            claim_outcomes_json=json.dumps(decision.get('claim_outcomes',[])),
+            budget_json=json.dumps(decision.get('budget',{})),
+        ))
+
+
+def stored_recovery(run:QueryRun,db:Session) -> dict:
+    verification=stored_verification(run,db)
+    attempts=[]
+    for row in db.query(RecoveryAttempt).filter(RecoveryAttempt.run_id==run.id).order_by(RecoveryAttempt.attempt_number,RecoveryAttempt.created_at).all():
+        attempts.append({
+            "id":row.id,"claim_id":row.claim_id,"claim_text":row.claim_text,
+            "attempt_number":row.attempt_number,"trigger_status":row.trigger_status,
+            "query":row.query,"query_strategy":row.query_strategy,"retrieval_mode":row.retrieval_mode,
+            "retrieved":json.loads(row.retrieved_json or '[]'),
+            "added_chunk_ids":json.loads(row.added_chunk_ids_json or '[]'),
+            "before":json.loads(row.before_json or '{}'),"after":json.loads(row.after_json or '{}'),
+            "before_status":row.before_status,"after_status":row.after_status,
+            "before_strength":row.before_strength,"after_strength":row.after_strength,
+            "recovered":row.recovered,"decision":row.decision,"duration_ms":row.duration_ms,
+            "failure_reason":row.failure_reason,"budget":json.loads(row.budget_json or '{}'),
+            "created_at":row.created_at.isoformat(),
+        })
+    decision_row=db.get(RunDecision,run.id)
+    decision={
+        "decision":decision_row.decision,"reason":decision_row.reason,
+        "claim_outcomes":json.loads(decision_row.claim_outcomes_json or '[]'),
+        "budget":json.loads(decision_row.budget_json or '{}'),
+        "created_at":decision_row.created_at.isoformat(),
+    } if decision_row else None
+    return {"run":verification['run'],"attempts":attempts,"decision":decision,
+            "claims":verification['claims'],"summary":verification['summary']}
+
+
 def stored_verification(run:QueryRun,db:Session) -> dict:
-    rows=db.query(Claim).filter(Claim.run_id==run.id).order_by(Claim.ordinal).all()
+    rows=db.query(Claim).filter(Claim.run_id==run.id, Claim.kind!=ATTEMPT_SNAPSHOT_KIND).order_by(Claim.ordinal).all()
     links=db.query(ClaimEvidence).filter(ClaimEvidence.claim_id.in_([c.id for c in rows] or [''])).all()
     chunks={c.id:c for c in db.query(Chunk).filter(Chunk.id.in_([l.chunk_id for l in links] or [''])).all()}
     documents={d.id:d.name for d in db.query(Document).all()}
@@ -232,6 +330,8 @@ def ask_question(request:AskRequest,db:Session=Depends(get_db)):
     db.add(QueryRun(id=result['id'],question=request.question,answer=result['answer'],status=result['reliability']['status'],recovery_attempts=result['recovery_attempts'],validated=result['validated']))
     db.flush()
     persist_verification(db,result)
+    db.flush()
+    persist_recovery(db,result)
     db.commit(); return result
 
 
@@ -245,9 +345,37 @@ def run_verification(run_id:str,db:Session=Depends(get_db)):
 @app.get("/api/verification/latest")
 def latest_verification(db:Session=Depends(get_db)):
     """Latest stored run that has persisted claims, for reload-safe claim views."""
-    run=db.query(QueryRun).join(Claim,Claim.run_id==QueryRun.id).order_by(QueryRun.created_at.desc()).first()
+    run=db.query(QueryRun).join(Claim,Claim.run_id==QueryRun.id).filter(Claim.kind!=ATTEMPT_SNAPSHOT_KIND).order_by(QueryRun.created_at.desc()).first()
     if not run: return {"run":None,"claims":[],"evidence_conflicts":[],"summary":None}
     return stored_verification(run,db)
+
+
+@app.get("/api/recovery/runs")
+def recovery_runs(db:Session=Depends(get_db)):
+    """Recent runs with their stored decision and attempt count."""
+    rows=db.query(QueryRun).order_by(QueryRun.created_at.desc()).limit(30).all()
+    decisions={d.run_id:d.decision for d in db.query(RunDecision).filter(RunDecision.run_id.in_([r.id for r in rows] or [''])).all()}
+    counts={run_id:count for run_id,count in db.query(RecoveryAttempt.run_id, func.count(RecoveryAttempt.id)).filter(RecoveryAttempt.run_id.in_([r.id for r in rows] or [''])).group_by(RecoveryAttempt.run_id).all()}
+    return [{"id":r.id,"question":r.question,"status":r.status,"validated":r.validated,
+             "created_at":r.created_at.isoformat(),"decision":decisions.get(r.id),
+             "attempts":counts.get(r.id,0)} for r in rows]
+
+
+@app.get("/api/runs/{run_id}/recovery")
+def run_recovery(run_id:str,db:Session=Depends(get_db)):
+    run=db.get(QueryRun,run_id)
+    if not run: raise HTTPException(404,"Run not found")
+    return stored_recovery(run,db)
+
+
+@app.get("/api/recovery/latest")
+def latest_recovery(db:Session=Depends(get_db)):
+    """Most recent stored recovery decision, with its complete attempt trail."""
+    decision=db.query(RunDecision).order_by(RunDecision.created_at.desc()).first()
+    if not decision: return {"run":None,"attempts":[],"decision":None,"claims":[],"summary":None}
+    run=db.get(QueryRun,decision.run_id)
+    if not run: return {"run":None,"attempts":[],"decision":None,"claims":[],"summary":None}
+    return stored_recovery(run,db)
 
 @app.get("/api/history")
 def history(db:Session=Depends(get_db)):
@@ -262,15 +390,42 @@ def stats(db:Session=Depends(get_db)):
     claim tables existed contribute nothing rather than a guessed number.
     """
     docs=db.query(Document).count(); chunks=db.query(Chunk).count(); runs=db.query(QueryRun).all()
-    claim_rows=db.query(Claim).all()
+    claim_rows=db.query(Claim).filter(Claim.kind!=ATTEMPT_SNAPSHOT_KIND).all()
+    attempt_rows=db.query(RecoveryAttempt).all()
+    decision_rows=db.query(RunDecision).all()
     breakdown={}
     for run in runs: breakdown[run.status]=breakdown.get(run.status,0)+1
     latest=max((r.created_at for r in runs), default=None)
+    if attempt_rows:
+        attempted=len(attempt_rows)
+        recovered=sum(1 for row in attempt_rows if row.recovered)
+        failed=attempted-recovered
+    else:
+        attempted=sum(r.recovery_attempts for r in runs)
+        recovered=sum(1 for r in runs if r.recovery_attempts>0 and r.validated)
+        failed=max(0,sum(1 for r in runs if r.recovery_attempts>0 and not r.validated))
+    decision_counts={}
+    for row in decision_rows: decision_counts[row.decision]=decision_counts.get(row.decision,0)+1
+    attempt_decision_counts={}
+    for row in attempt_rows: attempt_decision_counts[row.decision]=attempt_decision_counts.get(row.decision,0)+1
+    abstentions=decision_counts.get("ABSTAIN",0) if decision_rows else sum(1 for r in runs if r.status in ("LOW","INSUFFICIENT EVIDENCE"))
     return {"documents":docs,"chunks":chunks,"queries":len(runs),
             "successful_validations":sum(1 for r in runs if r.validated),
-            "recovery_attempts":sum(r.recovery_attempts for r in runs),
+            "recovery_attempts":attempted,
+            "successful_recoveries":recovered,
+            "failed_recoveries":failed,
+            "abstentions":abstentions,
+            "final_decision_distribution":[{"decision":d,"count":c} for d,c in sorted(decision_counts.items(), key=lambda item:(-item[1],item[0]))],
+            "attempt_decision_distribution":[{"decision":d,"count":c} for d,c in sorted(attempt_decision_counts.items(), key=lambda item:(-item[1],item[0]))],
+            "metric_definitions":{
+                "recovery_attempts":"Persisted claim-recovery attempts; each row is one targeted retrieval and re-verification of a single unmet claim.",
+                "successful_recoveries":"Attempts whose claim moved from below the configured evidence threshold to return-eligible after recovery.",
+                "failed_recoveries":"Attempts that did not make their claim return-eligible.",
+                "abstentions":"Final ABSTAIN decisions across stored runs (legacy runs without a decision row use their stored status).",
+                "final_decision_distribution":"Stored final decisions per run: RETURN, or ABSTAIN after recovery budget/reasons.",
+                "attempt_decision_distribution":"Decision recorded at the end of each individual recovery attempt.",
+            },
             "insufficient_evidence":sum(1 for r in runs if r.status=="INSUFFICIENT EVIDENCE"),
-            "successful_recoveries":sum(1 for r in runs if r.recovery_attempts>0 and r.validated),
             "conflicted_runs":sum(1 for r in runs if r.status=="LOW"),
             "status_breakdown":[{"status":s,"count":c} for s,c in sorted(breakdown.items(), key=lambda item:(-item[1],item[0]))],
             "claims":len(claim_rows),

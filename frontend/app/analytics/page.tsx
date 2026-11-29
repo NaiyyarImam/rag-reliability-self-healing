@@ -72,8 +72,49 @@ export default function AnalyticsPage() {
       <div className="stat-grid">
         <StatCard label="Runs shown" value={filtered.length} icon={MessageSquare} loading={loading} note={`of ${history.length} stored`} />
         <StatCard label="Validated" value={validatedShown} icon={ListFilter} loading={loading} note={filtered.length ? `${percent(validatedShown / filtered.length)} of shown` : 'No runs'} />
-        <StatCard label="Abstained" value={filtered.filter((row) => row.status === 'INSUFFICIENT EVIDENCE').length} icon={BarChart3} loading={loading} note="Insufficient evidence" />
-        <StatCard label="Recovery attempts" value={filtered.reduce((sum, row) => sum + row.recovery_attempts, 0)} icon={ListFilter} loading={loading} note="Bounded retries" />
+        <StatCard label="Abstained" value={stats?.abstentions ?? filtered.filter((row) => row.status === 'INSUFFICIENT EVIDENCE').length} icon={BarChart3} loading={loading} note="Stored final decisions" />
+        <StatCard label="Run-level retries" value={filtered.reduce((sum, row) => sum + row.recovery_attempts, 0)} icon={ListFilter} loading={loading} note="Stored run counters, including context recovery" />
+      </div>
+
+      <div className="stat-grid">
+        <StatCard label="Recovery attempts" value={stats?.recovery_attempts ?? 0} icon={ListFilter} loading={loading} note="Persisted claim-specific rows" />
+        <StatCard label="Successful recoveries" value={stats?.successful_recoveries ?? 0} icon={ListFilter} loading={loading} note="Attempts that met the evidence gate" />
+        <StatCard label="Failed recoveries" value={stats?.failed_recoveries ?? 0} icon={BarChart3} loading={loading} note="Attempts that stayed below the gate" />
+        <StatCard label="Abstentions" value={stats?.abstentions ?? 0} icon={BarChart3} loading={loading} note="Final ABSTAIN decisions" />
+      </div>
+
+      <div className="split-even" style={{ marginBottom: 16 }}>
+        <Card title="Final decision distribution" description="Stored decisions per run: RETURN, or ABSTAIN after unresolved evidence. RECOVER is attempt-level, not a final outcome.">
+          {stats?.final_decision_distribution?.length ? (
+            <StatusChart
+              data={stats.final_decision_distribution.map((row) => ({
+                status: row.decision,
+                count: row.count,
+              }))}
+            />
+          ) : (
+            <EmptyState title="No CP3-D decisions yet" description="Run a question to create the first persisted decision." />
+          )}
+        </Card>
+        <Card title="Metric definitions" description="What each number counts; no inferred correctness.">
+          <div className="list">
+            {Object.entries(stats?.metric_definitions ?? {}).map(([key, definition]) => (
+              <div className="list-row" key={key}>
+                <span className="grow row-title mono">{key.replaceAll('_', ' ')}</span>
+                <span className="row-meta" style={{ maxWidth: '65%', textAlign: 'right' }}>{definition}</span>
+              </div>
+            ))}
+          </div>
+          {stats?.attempt_decision_distribution?.length ? (
+            <div className="row-wrap" style={{ marginTop: 12 }}>
+              {stats.attempt_decision_distribution.map((row) => (
+                <Badge tone="neutral" key={row.decision}>
+                  {row.decision}: {row.count}
+                </Badge>
+              ))}
+            </div>
+          ) : null}
+        </Card>
       </div>
 
       <Card

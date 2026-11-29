@@ -1,11 +1,11 @@
 """Additive, idempotent database migration with a verified backup.
 
-The CP3-B change only added the ``chunk_embeddings`` table and its index; CP3-C
-adds the claim-level tables (``claims``, ``claim_evidence``, ``evidence_conflicts``).
-No migration rewrites ``documents``, ``chunks``, ``query_runs`` or
-``chunk_embeddings``. Before each upgrade the SQLite file is copied, and the copy
-is verified (integrity check plus matching row counts) so a failed migration can
-be rolled back by hand.
+CP3-B added ``chunk_embeddings``; CP3-C added the claim-level tables; CP3-D
+adds persisted recovery attempts and final run decisions. No migration rewrites
+``documents``, ``chunks``, ``query_runs``, ``chunk_embeddings`` or CP3-C rows.
+Before each upgrade the SQLite file is copied, and the copy is verified
+(integrity check plus matching row counts) so a failed migration can be rolled
+back by hand.
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ from pathlib import Path
 
 from sqlalchemy import text
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 LAST_REPORT: dict | None = None
 
@@ -78,9 +78,55 @@ DDL = (
     )
     """,
     "CREATE INDEX IF NOT EXISTS ix_evidence_conflicts_run_id ON evidence_conflicts (run_id)",
+    """
+    CREATE TABLE IF NOT EXISTS recovery_attempts (
+        id VARCHAR PRIMARY KEY,
+        run_id VARCHAR NOT NULL REFERENCES query_runs(id),
+        claim_id VARCHAR NOT NULL REFERENCES claims(id),
+        claim_text TEXT NOT NULL,
+        attempt_number INTEGER NOT NULL,
+        trigger_status VARCHAR NOT NULL,
+        query TEXT NOT NULL,
+        query_strategy VARCHAR NOT NULL,
+        retrieval_mode VARCHAR NOT NULL,
+        retrieved_json TEXT NOT NULL,
+        added_chunk_ids_json TEXT NOT NULL,
+        before_json TEXT NOT NULL,
+        after_json TEXT NOT NULL,
+        before_status VARCHAR NOT NULL,
+        after_status VARCHAR NOT NULL,
+        before_strength FLOAT NOT NULL,
+        after_strength FLOAT NOT NULL,
+        recovered BOOLEAN NOT NULL,
+        decision VARCHAR NOT NULL,
+        duration_ms FLOAT NOT NULL,
+        failure_reason TEXT,
+        budget_json TEXT NOT NULL,
+        created_at DATETIME NOT NULL
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS ix_recovery_attempts_run_id ON recovery_attempts (run_id)",
+    "CREATE INDEX IF NOT EXISTS ix_recovery_attempts_claim_id ON recovery_attempts (claim_id)",
+    """
+    CREATE TABLE IF NOT EXISTS run_decisions (
+        run_id VARCHAR PRIMARY KEY REFERENCES query_runs(id),
+        decision VARCHAR NOT NULL,
+        reason TEXT NOT NULL,
+        claim_outcomes_json TEXT NOT NULL,
+        budget_json TEXT NOT NULL,
+        created_at DATETIME NOT NULL
+    )
+    """,
 )
 
-REQUIRED_TABLES = ("chunk_embeddings", "claims", "claim_evidence", "evidence_conflicts")
+REQUIRED_TABLES = (
+    "chunk_embeddings",
+    "claims",
+    "claim_evidence",
+    "evidence_conflicts",
+    "recovery_attempts",
+    "run_decisions",
+)
 
 DATA_TABLES = ("documents", "chunks", "query_runs")
 
@@ -212,7 +258,14 @@ def run_migrations(engine) -> dict:
         "backup": backup,
         "counts_before": counts_before,
         "counts_after": counts_after,
-        "applied": ["chunk_embeddings", "claims", "claim_evidence", "evidence_conflicts"],
+        "applied": [
+            "chunk_embeddings",
+            "claims",
+            "claim_evidence",
+            "evidence_conflicts",
+            "recovery_attempts",
+            "run_decisions",
+        ],
         "integrity": integrity,
         "data_preserved": preserved,
         "verified": bool(integrity == "ok" and preserved and (backup is None or backup["verified"])),

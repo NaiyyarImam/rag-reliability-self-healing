@@ -23,6 +23,10 @@ PERSISTED_FIELDS: tuple[str, ...] = (
     "top_k",
     "similarity_threshold",
     "max_recovery_attempts",
+    "max_recovery_additional_chunks",
+    "max_recovery_seconds",
+    "min_evidence_threshold",
+    "recovery_retrieval_mode",
     "retrieval_mode",
     "hybrid_weight_lexical",
     "hybrid_weight_bm25",
@@ -61,8 +65,25 @@ def _clean(data: dict) -> dict:
     if isinstance(data.get("max_recovery_attempts"), int) and not isinstance(data.get("max_recovery_attempts"), bool):
         if 0 <= data["max_recovery_attempts"] <= 10:
             clean["max_recovery_attempts"] = data["max_recovery_attempts"]
+    if isinstance(data.get("max_recovery_additional_chunks"), int) and not isinstance(
+        data.get("max_recovery_additional_chunks"), bool
+    ):
+        if 0 <= data["max_recovery_additional_chunks"] <= 50:
+            clean["max_recovery_additional_chunks"] = data["max_recovery_additional_chunks"]
+    if isinstance(data.get("max_recovery_seconds"), (int, float)) and not isinstance(
+        data.get("max_recovery_seconds"), bool
+    ):
+        if 0.1 <= float(data["max_recovery_seconds"]) <= 120:
+            clean["max_recovery_seconds"] = float(data["max_recovery_seconds"])
+    if isinstance(data.get("min_evidence_threshold"), (int, float)) and not isinstance(
+        data.get("min_evidence_threshold"), bool
+    ):
+        if 0.0 <= float(data["min_evidence_threshold"]) <= 1.0:
+            clean["min_evidence_threshold"] = float(data["min_evidence_threshold"])
     if isinstance(data.get("retrieval_mode"), str) and data["retrieval_mode"] in RETRIEVAL_MODES:
         clean["retrieval_mode"] = data["retrieval_mode"]
+    if isinstance(data.get("recovery_retrieval_mode"), str) and data["recovery_retrieval_mode"] in RETRIEVAL_MODES:
+        clean["recovery_retrieval_mode"] = data["recovery_retrieval_mode"]
     for field in ("hybrid_weight_lexical", "hybrid_weight_bm25", "hybrid_weight_semantic"):
         value = data.get(field)
         if isinstance(value, (int, float)) and not isinstance(value, bool):

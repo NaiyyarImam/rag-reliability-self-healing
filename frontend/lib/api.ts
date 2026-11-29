@@ -9,6 +9,8 @@ import type {
   RetrievalComparison,
   RetrievalMode,
   RetrievalStatus,
+  RecoveryRunSummary,
+  RecoveryView,
   Settings,
   Stats,
   StoredVerification,
@@ -95,4 +97,7 @@ export const api = {
     }),
   verificationLatest: () => request<StoredVerification>('/api/verification/latest'),
   runVerification: (id: string) => request<StoredVerification>(`/api/runs/${id}/verification`),
+  recoveryLatest: () => request<RecoveryView>('/api/recovery/latest'),
+  recoveryRuns: () => request<RecoveryRunSummary[]>('/api/recovery/runs'),
+  runRecovery: (id: string) => request<RecoveryView>(`/api/runs/${id}/recovery`),
 };

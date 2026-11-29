@@ -93,3 +93,46 @@ class EvidenceConflict(Base):
     right_chunk_id: Mapped[str] = mapped_column(String)
     detail_json: Mapped[str] = mapped_column(Text, default="{}")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=lambda: datetime.now(UTC))
+
+
+class RecoveryAttempt(Base):
+    """CP3-D: one bounded, claim-specific recovery attempt and its outcome."""
+
+    __tablename__ = "recovery_attempts"
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    run_id: Mapped[str] = mapped_column(ForeignKey("query_runs.id", ondelete="CASCADE"), index=True)
+    claim_id: Mapped[str] = mapped_column(ForeignKey("claims.id", ondelete="CASCADE"), index=True)
+    claim_text: Mapped[str] = mapped_column(Text)
+    attempt_number: Mapped[int] = mapped_column(Integer)
+    trigger_status: Mapped[str] = mapped_column(String)
+    query: Mapped[str] = mapped_column(Text)
+    query_strategy: Mapped[str] = mapped_column(String, default="")
+    retrieval_mode: Mapped[str] = mapped_column(String, default="")
+    retrieved_json: Mapped[str] = mapped_column(Text, default="[]")
+    added_chunk_ids_json: Mapped[str] = mapped_column(Text, default="[]")
+    before_json: Mapped[str] = mapped_column(Text, default="{}")
+    after_json: Mapped[str] = mapped_column(Text, default="{}")
+    before_status: Mapped[str] = mapped_column(String, default="")
+    after_status: Mapped[str] = mapped_column(String, default="")
+    before_strength: Mapped[float] = mapped_column(Float, default=0.0)
+    after_strength: Mapped[float] = mapped_column(Float, default=0.0)
+    recovered: Mapped[bool] = mapped_column(Boolean, default=False)
+    decision: Mapped[str] = mapped_column(String, default="")
+    duration_ms: Mapped[float] = mapped_column(Float, default=0.0)
+    failure_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    budget_json: Mapped[str] = mapped_column(Text, default="{}")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=lambda: datetime.now(UTC))
+
+
+class RunDecision(Base):
+    """CP3-D: the final explainable decision for a stored run."""
+
+    __tablename__ = "run_decisions"
+    run_id: Mapped[str] = mapped_column(
+        ForeignKey("query_runs.id", ondelete="CASCADE"), primary_key=True
+    )
+    decision: Mapped[str] = mapped_column(String)
+    reason: Mapped[str] = mapped_column(Text)
+    claim_outcomes_json: Mapped[str] = mapped_column(Text, default="[]")
+    budget_json: Mapped[str] = mapped_column(Text, default="{}")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=lambda: datetime.now(UTC))

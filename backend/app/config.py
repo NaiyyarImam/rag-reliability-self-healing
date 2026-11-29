@@ -10,6 +10,11 @@ class Settings(BaseSettings):
     top_k: int = 5
     similarity_threshold: float = 0.08
     max_recovery_attempts: int = 2
+    # CP3-D bounded claim recovery. Limits are shared by the whole run.
+    max_recovery_additional_chunks: int = 8
+    max_recovery_seconds: float = 8.0
+    min_evidence_threshold: float = 0.60
+    recovery_retrieval_mode: str = "hybrid_rerank"
     # CP3-B retrieval configuration. The default keeps the pre-existing
     # lexical behaviour so stored runs and tests remain reproducible.
     retrieval_mode: str = "lexical"

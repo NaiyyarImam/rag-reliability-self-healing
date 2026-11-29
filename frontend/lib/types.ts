@@ -7,6 +7,7 @@ export type DocumentRow = {
 };
 
 export type StatusCount = { status: string; count: number };
+export type DecisionCount = { decision: string; count: number };
 
 export type Stats = {
   documents: number;
@@ -16,6 +17,11 @@ export type Stats = {
   recovery_attempts: number;
   insufficient_evidence: number;
   successful_recoveries?: number;
+  failed_recoveries?: number;
+  abstentions?: number;
+  final_decision_distribution?: DecisionCount[];
+  attempt_decision_distribution?: DecisionCount[];
+  metric_definitions?: Record<string, string>;
   conflicted_runs?: number;
   claims?: number;
   supported_claims?: number;
@@ -57,6 +63,10 @@ export type Settings = {
   top_k: number;
   similarity_threshold: number;
   max_recovery_attempts: number;
+  max_recovery_additional_chunks?: number;
+  max_recovery_seconds?: number;
+  min_evidence_threshold?: number;
+  recovery_retrieval_mode?: RetrievalMode;
   retrieval_mode?: RetrievalMode;
   hybrid_weight_lexical?: number;
   hybrid_weight_bm25?: number;
@@ -352,6 +362,88 @@ export type Reliability = {
   verification_status: string;
 };
 
+export type FinalDecisionRecord = {
+  decision: 'RETURN' | 'RECOVER' | 'ABSTAIN' | string;
+  reason: string;
+  claim_outcomes: ClaimOutcome[];
+  budget: RecoveryBudgetSnapshot;
+  hard_conflicts?: EvidenceConflict[];
+  created_at?: string;
+};
+
+export type RecoveryBudgetSnapshot = {
+  max_attempts: number;
+  attempts_used: number;
+  remaining_attempts: number;
+  max_chunks: number;
+  chunks_added: number;
+  remaining_chunks: number;
+  max_seconds: number;
+  elapsed_ms: number;
+  min_evidence: number;
+};
+
+export type ClaimOutcome = {
+  claim_id: string | null;
+  index: number;
+  text: string;
+  status: string;
+  strength: number;
+  method: string;
+  explanation: string;
+  supporting_evidence: ClaimEvidenceLink[];
+  contradicting_evidence: ClaimEvidenceLink[];
+  version_differences: string[];
+};
+
+export type RecoveryAttemptRecord = {
+  id: string;
+  claim_id: string;
+  claim_text: string;
+  attempt_number: number;
+  trigger_status: string;
+  query: string;
+  query_strategy: string;
+  retrieval_mode: string;
+  retrieved: (ClaimEvidenceLink & {
+    added?: boolean;
+    duplicate?: boolean;
+    budget_capped?: boolean;
+    text?: string;
+  })[];
+  added_chunk_ids: string[];
+  before: Partial<ClaimRecord>;
+  after: Partial<ClaimRecord>;
+  before_status: string;
+  after_status: string;
+  before_strength: number;
+  after_strength: number;
+  recovered: boolean;
+  decision: string;
+  duration_ms: number;
+  failure_reason: string | null;
+  budget: RecoveryBudgetSnapshot;
+  created_at: string;
+};
+
+export type RecoveryRunSummary = {
+  id: string;
+  question: string;
+  status: string;
+  validated: boolean;
+  created_at: string;
+  decision: string | null;
+  attempts: number;
+};
+
+export type RecoveryView = {
+  run: StoredRunMeta | null;
+  attempts: RecoveryAttemptRecord[];
+  decision: FinalDecisionRecord | null;
+  claims: ClaimRecord[];
+  summary: StoredVerification['summary'];
+};
+
 export type AskResult = {
   id: string;
   question: string;
@@ -365,6 +457,8 @@ export type AskResult = {
   restored?: boolean;
   reliability: Reliability;
   recovery_attempts: number;
+  recovery_events?: Omit<RecoveryAttemptRecord, 'id' | 'created_at'>[];
+  final_decision?: FinalDecisionRecord;
   recovery_log: RecoveryEvent[];
   validated: boolean;
   retrieval_mode?: RetrievalMode;
