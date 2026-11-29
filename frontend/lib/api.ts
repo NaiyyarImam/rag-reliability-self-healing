@@ -11,6 +11,7 @@ import type {
   RetrievalStatus,
   Settings,
   Stats,
+  StoredVerification,
 } from './types';
 
 export const API = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
@@ -92,4 +93,6 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ batch_size }),
     }),
+  verificationLatest: () => request<StoredVerification>('/api/verification/latest'),
+  runVerification: (id: string) => request<StoredVerification>(`/api/runs/${id}/verification`),
 };

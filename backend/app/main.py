@@ -1,3 +1,4 @@
+import json
 import uuid
 from datetime import datetime, UTC
 from pathlib import Path
@@ -8,7 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from .db import Base, engine, get_db
-from .models import Document, Chunk, QueryRun, ChunkEmbedding
+from .models import Document, Chunk, QueryRun, ChunkEmbedding, Claim, ClaimEvidence, EvidenceConflict
 from .services.processing import extract_text, chunk_pages
 from .services.retrieval import embed
 from .services.pipeline import ask
@@ -151,7 +152,76 @@ def delete_document(document_id:str,db:Session=Depends(get_db)):
     chunk_ids=[row[0] for row in db.query(Chunk.id).filter(Chunk.document_id==document_id).all()]
     if chunk_ids:
         db.query(ChunkEmbedding).filter(ChunkEmbedding.chunk_id.in_(chunk_ids)).delete(synchronize_session=False)
+        db.query(ClaimEvidence).filter(ClaimEvidence.chunk_id.in_(chunk_ids)).delete(synchronize_session=False)
+        db.query(EvidenceConflict).filter(EvidenceConflict.left_chunk_id.in_(chunk_ids)).delete(synchronize_session=False)
+        db.query(EvidenceConflict).filter(EvidenceConflict.right_chunk_id.in_(chunk_ids)).delete(synchronize_session=False)
     db.delete(doc); db.commit(); return {"deleted":document_id}
+
+def persist_verification(db:Session, result:dict) -> None:
+    """Store the run's claims, validated evidence links and conflicts.
+
+    Every link is checked against the chunks that were actually retrieved; a
+    claim can never persist an invented citation.
+    """
+    retrieved={c['chunk_id'] for c in result['chunks']}
+    for claim in result['claims']:
+        db.add(Claim(id=claim['id'],run_id=result['id'],ordinal=claim['index'],text=claim['text'],
+                     source_sentence=claim['source_sentence'],kind=claim.get('kind','factual'),
+                     status=claim['status'],method=claim['method'],evidence_strength=claim['evidence_strength'],
+                     explanation=claim['explanation'],attributes_json=json.dumps(claim.get('attributes',{}))))
+        for role,key in (("supporting","supporting_evidence"),("contradicting","contradicting_evidence")):
+            for row in claim.get(key,[]):
+                if row['chunk_id'] not in retrieved: continue
+                db.add(ClaimEvidence(id=str(uuid.uuid4()),claim_id=claim['id'],chunk_id=row['chunk_id'],role=role,
+                                     score=row.get('score',0.0),rank=row.get('rank'),
+                                     retrieval_method=row.get('retrieval_method'),reason=row.get('reason','')))
+    for conflict in result.get('evidence_conflicts',[]):
+        db.add(EvidenceConflict(id=str(uuid.uuid4()),run_id=result['id'],kind=conflict['kind'],
+                                is_contradiction=conflict['is_contradiction'],
+                                left_chunk_id=conflict['left']['chunk_id'],right_chunk_id=conflict['right']['chunk_id'],
+                                detail_json=json.dumps(conflict)))
+
+
+def stored_verification(run:QueryRun,db:Session) -> dict:
+    rows=db.query(Claim).filter(Claim.run_id==run.id).order_by(Claim.ordinal).all()
+    links=db.query(ClaimEvidence).filter(ClaimEvidence.claim_id.in_([c.id for c in rows] or [''])).all()
+    chunks={c.id:c for c in db.query(Chunk).filter(Chunk.id.in_([l.chunk_id for l in links] or [''])).all()}
+    documents={d.id:d.name for d in db.query(Document).all()}
+    claims=[]
+    for claim in rows:
+        evidence={}
+        for link in links:
+            if link.claim_id!=claim.id: continue
+            chunk=chunks.get(link.chunk_id)
+            if not chunk: continue
+            item={"chunk_id":chunk.id,"document_id":chunk.document_id,"document_name":documents.get(chunk.document_id,''),
+                  "page":chunk.page,"text":chunk.text,"score":link.score,"rank":link.rank,
+                  "retrieval_method":link.retrieval_method,"reason":link.reason}
+            evidence.setdefault("supporting_evidence" if link.role=="supporting" else "contradicting_evidence",[]).append(item)
+        claims.append({"id":claim.id,"index":claim.ordinal,"text":claim.text,"source_sentence":claim.source_sentence,
+                       "kind":claim.kind,"status":claim.status,"method":claim.method,
+                       "evidence_strength":claim.evidence_strength,"explanation":claim.explanation,
+                       "attributes":json.loads(claim.attributes_json or '{}'),
+                       "supporting_evidence":evidence.get("supporting_evidence",[]),
+                       "contradicting_evidence":evidence.get("contradicting_evidence",[])})
+    conflicts=[json.loads(c.detail_json) for c in db.query(EvidenceConflict).filter(EvidenceConflict.run_id==run.id).all()]
+    total=len(claims)
+    return {"run":{"id":run.id,"question":run.question,"answer":run.answer,"status":run.status,
+                    "validated":run.validated,"created_at":run.created_at.isoformat(),"recovery_attempts":run.recovery_attempts},
+            "claims":claims,"evidence_conflicts":conflicts,
+            "summary":{"total_claims":total,
+                       "supported":sum(c['status']=='SUPPORTED' for c in claims),
+                       "contradicted":sum(c['status']=='CONTRADICTED' for c in claims),
+                       "insufficient":sum(c['status']=='INSUFFICIENT' for c in claims),
+                       "evidence_coverage":round(sum(1 for c in claims if c['supporting_evidence'] or c['contradicting_evidence'])/total,3) if total else 0.0,
+                       "method":" + ".join(sorted({c['method'] for c in claims})) or "none",
+                       "assisted_claims":sum(c['method']=='ollama_assisted' for c in claims),
+                       "invalid_citation_ids":[],
+                       "model_error":None,
+                       "evidence_conflicts":len([c for c in conflicts if c.get('is_contradiction')]),
+                       "version_differences":len([c for c in conflicts if not c.get('is_contradiction')]),
+                       "meta_persisted":False}}
+
 
 @app.post("/api/ask")
 def ask_question(request:AskRequest,db:Session=Depends(get_db)):
@@ -160,7 +230,24 @@ def ask_question(request:AskRequest,db:Session=Depends(get_db)):
     except OllamaUnavailable as exc: raise HTTPException(503,str(exc))
     except (semantic.SemanticUnavailable, rerank.RerankUnavailable) as exc: raise HTTPException(503,str(exc))
     db.add(QueryRun(id=result['id'],question=request.question,answer=result['answer'],status=result['reliability']['status'],recovery_attempts=result['recovery_attempts'],validated=result['validated']))
+    db.flush()
+    persist_verification(db,result)
     db.commit(); return result
+
+
+@app.get("/api/runs/{run_id}/verification")
+def run_verification(run_id:str,db:Session=Depends(get_db)):
+    run=db.get(QueryRun,run_id)
+    if not run: raise HTTPException(404,"Run not found")
+    return stored_verification(run,db)
+
+
+@app.get("/api/verification/latest")
+def latest_verification(db:Session=Depends(get_db)):
+    """Latest stored run that has persisted claims, for reload-safe claim views."""
+    run=db.query(QueryRun).join(Claim,Claim.run_id==QueryRun.id).order_by(QueryRun.created_at.desc()).first()
+    if not run: return {"run":None,"claims":[],"evidence_conflicts":[],"summary":None}
+    return stored_verification(run,db)
 
 @app.get("/api/history")
 def history(db:Session=Depends(get_db)):
@@ -171,10 +258,11 @@ def history(db:Session=Depends(get_db)):
 def stats(db:Session=Depends(get_db)):
     """Aggregates computed only from rows that already exist.
 
-    Claim-level counters are deliberately absent: claims and recovery traces are
-    not persisted per run yet, so reporting totals for them would be invented.
+    Claim counters come from persisted CP3-C rows, so runs recorded before the
+    claim tables existed contribute nothing rather than a guessed number.
     """
     docs=db.query(Document).count(); chunks=db.query(Chunk).count(); runs=db.query(QueryRun).all()
+    claim_rows=db.query(Claim).all()
     breakdown={}
     for run in runs: breakdown[run.status]=breakdown.get(run.status,0)+1
     latest=max((r.created_at for r in runs), default=None)
@@ -185,6 +273,10 @@ def stats(db:Session=Depends(get_db)):
             "successful_recoveries":sum(1 for r in runs if r.recovery_attempts>0 and r.validated),
             "conflicted_runs":sum(1 for r in runs if r.status=="LOW"),
             "status_breakdown":[{"status":s,"count":c} for s,c in sorted(breakdown.items(), key=lambda item:(-item[1],item[0]))],
+            "claims":len(claim_rows),
+            "supported_claims":sum(1 for c in claim_rows if c.status=="SUPPORTED"),
+            "contradicted_claims":sum(1 for c in claim_rows if c.status=="CONTRADICTED"),
+            "insufficient_claims":sum(1 for c in claim_rows if c.status=="INSUFFICIENT"),
             "average_chunks_per_document":round(chunks/docs,1) if docs else 0,
             "latest_run_at":latest.isoformat() if latest else None}
 

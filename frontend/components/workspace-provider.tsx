@@ -18,6 +18,7 @@ import type {
   OllamaStatus,
   Settings,
   Stats,
+  StoredVerification,
 } from '../lib/types';
 
 type WorkspaceValue = {
@@ -48,6 +49,76 @@ const WorkspaceContext = createContext<WorkspaceValue | null>(null);
 // recovery views survive a refresh. It is the actual API response, never
 // synthetic data, and it is cleared when the user clears the run.
 const LAST_RUN_KEY = 'ragflow:last-run';
+
+/** Rebuild the ask-shaped view from persisted claim rows (no invented fields). */
+function fromStored(stored: StoredVerification): AskResult | null {
+  if (!stored.run) return null;
+  const seen = new Map<string, AskResult['chunks'][number]>();
+  for (const claim of stored.claims) {
+    for (const link of [...claim.supporting_evidence, ...claim.contradicting_evidence]) {
+      if (seen.has(link.chunk_id)) continue;
+      seen.set(link.chunk_id, {
+        chunk_id: link.chunk_id,
+        document_id: link.document_id,
+        document_name: link.document_name,
+        page: link.page,
+        text: link.text,
+        score: link.score,
+        rank: link.rank ?? undefined,
+        retrieval_method: link.retrieval_method ?? undefined,
+      });
+    }
+  }
+  const summary = stored.summary;
+  return {
+    id: stored.run.id,
+    question: stored.run.question,
+    answer: stored.run.answer,
+    provider: 'stored',
+    chunks: [...seen.values()],
+    context_validation: {
+      relevant: true,
+      sufficient: false,
+      query_term_coverage: 0,
+      duplicate_chunks: 0,
+      dated_sources_present: false,
+      requested_years: [],
+      missing_years: [],
+      date_gap: false,
+      contradiction_candidates: [],
+      limitations: 'Restored from stored claim rows; retrieval-time context checks are not persisted.',
+    },
+    claims: stored.claims,
+    claim_summary: summary
+      ? {
+          total_claims: summary.total_claims,
+          supported: summary.supported,
+          contradicted: summary.contradicted,
+          insufficient: summary.insufficient,
+          evidence_coverage: summary.evidence_coverage,
+          method: summary.method ?? 'stored',
+          assisted_claims: summary.assisted_claims ?? 0,
+          invalid_citation_ids: summary.invalid_citation_ids ?? [],
+          evidence_conflicts: summary.evidence_conflicts,
+          version_differences: summary.version_differences,
+        }
+      : undefined,
+    evidence_conflicts: stored.evidence_conflicts,
+    reliability: {
+      status: stored.run.status,
+      evidence_coverage: summary?.evidence_coverage ?? 0,
+      total_claim_count: summary?.total_claims,
+      supported_claim_count: summary?.supported ?? 0,
+      insufficient_claim_count: summary?.insufficient ?? 0,
+      contradicted_claim_count: summary?.contradicted ?? 0,
+      verification_status: summary?.method ?? 'stored',
+    },
+    recovery_attempts: stored.run.recovery_attempts,
+    recovery_log: [],
+    validated: stored.run.validated,
+    restored: true,
+  };
+}
 
 export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [documents, setDocuments] = useState<DocumentRow[]>([]);
@@ -92,15 +163,29 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     try {
       const raw = window.sessionStorage.getItem(LAST_RUN_KEY);
-      if (!raw) return;
-      const cached = JSON.parse(raw) as { run?: AskResult; at?: string };
+      const cached = raw ? (JSON.parse(raw) as { run?: AskResult; at?: string }) : null;
       if (cached?.run?.id) {
         setLastRun(cached.run);
         setLastRunAt(cached.at ?? null);
+        return;
       }
     } catch {
-      /* unavailable or corrupt cache: start with no run */
+      /* unavailable or corrupt cache: fall through to stored rows */
     }
+    // No tab cache: reload the last persisted verification so claim results
+    // survive an API or browser restart.
+    void api
+      .verificationLatest()
+      .then((stored) => {
+        const restored = fromStored(stored);
+        if (restored) {
+          setLastRun(restored);
+          setLastRunAt(stored.run?.created_at ?? null);
+        }
+      })
+      .catch(() => {
+        /* no persisted run yet */
+      });
   }, []);
 
   useEffect(() => {

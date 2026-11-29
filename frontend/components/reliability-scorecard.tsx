@@ -1,6 +1,6 @@
 'use client';
 
-import { ChevronDown } from 'lucide-react';
+import { ChevronDown, Info } from 'lucide-react';
 import type { AskResult } from '../lib/types';
 import { Badge, Meter, StatusBadge } from './ui';
 import { percent } from '../lib/format';
@@ -28,7 +28,6 @@ function CoverageRing({ value }: { value: number }) {
           strokeLinecap="round"
           strokeDasharray={circumference}
           strokeDashoffset={circumference * (1 - ratio)}
-          style={{ transition: 'stroke-dashoffset 600ms ease' }}
         />
       </svg>
       <div className="score-ring-value">
@@ -42,33 +41,36 @@ function CoverageRing({ value }: { value: number }) {
 /**
  * Reliability panel for a single run.
  *
- * Every value is read from the API response. "Coverage" is the share of answer
- * claims with at least partial lexical support — it is explicitly not a
- * correctness probability or an accuracy score.
+ * Every value is read from persisted claim results. Coverage is the share of
+ * claims with at least one validated evidence link; it is explicitly not a
+ * correctness probability, accuracy score or model confidence.
  */
 export function ReliabilityScorecard({ run, bound }: { run: AskResult; bound?: number }) {
   const claims = run.claims;
-  const partial = claims.filter((claim) => claim.label === 'Partially Supported').length;
-  const supported = run.reliability.supported_claim_count;
-  const unsupported = run.reliability.unsupported_claim_count;
-  const contradicted = run.reliability.contradicted_claim_count;
+  const summary = run.claim_summary;
+  const supported = summary?.supported ?? claims.filter((c) => c.status === 'SUPPORTED').length;
+  const contradicted =
+    summary?.contradicted ?? claims.filter((c) => c.status === 'CONTRADICTED').length;
+  const insufficient =
+    summary?.insufficient ?? claims.filter((c) => c.status === 'INSUFFICIENT').length;
+  const coverage = summary?.evidence_coverage ?? run.reliability.evidence_coverage;
+  const conflicts = run.evidence_conflicts ?? [];
+  const contradictions = conflicts.filter((item) => item.is_contradiction).length;
+  const versions = conflicts.length - contradictions;
+  const method = summary?.method ?? run.reliability.verification_status;
   const mode =
     run.provider === 'ollama'
       ? 'Live LLM output'
       : run.provider === 'deterministic_demo'
         ? 'Deterministic demo excerpts'
-        : 'Withheld / no generation';
-  const verification =
-    run.reliability.verification_status === 'conflict_detected'
-      ? 'Conflict screen'
-      : run.reliability.verification_status === 'heuristic'
-        ? 'Lexical heuristic'
-        : 'Not applicable';
+        : run.provider === 'stored'
+          ? 'Persisted run'
+          : 'Withheld / no generation';
 
   return (
     <div className="stack" style={{ gap: 14 }}>
       <div className="score-top">
-        <CoverageRing value={run.reliability.evidence_coverage} />
+        <CoverageRing value={coverage} />
         <div className="score-meta">
           <StatusBadge status={run.reliability.status} />
           <div className="row-wrap">
@@ -77,9 +79,9 @@ export function ReliabilityScorecard({ run, bound }: { run: AskResult; bound?: n
             ) : (
               <Badge tone="warn">Not fully validated</Badge>
             )}
-            <Badge tone="neutral">{verification}</Badge>
+            <Badge tone="neutral">{mode}</Badge>
           </div>
-          <div className="note">{mode}</div>
+          <div className="note">Verification method: {method}</div>
         </div>
       </div>
 
@@ -93,41 +95,65 @@ export function ReliabilityScorecard({ run, bound }: { run: AskResult; bound?: n
           <span>Supported</span>
         </div>
         <div className="score-cell">
-          <b>{partial}</b>
-          <span>Partial</span>
-        </div>
-        <div className="score-cell">
-          <b>{unsupported}</b>
-          <span>Unsupported</span>
-        </div>
-        <div className="score-cell">
           <b>{contradicted}</b>
           <span>Contradicted</span>
         </div>
         <div className="score-cell">
+          <b>{insufficient}</b>
+          <span>Insufficient</span>
+        </div>
+        <div className="score-cell">
           <b>{run.chunks.length}</b>
-          <span>Passages</span>
+          <span>Cited passages</span>
+        </div>
+        <div className="score-cell">
+          <b>{contradictions}</b>
+          <span>Passage conflicts</span>
         </div>
       </div>
 
       <div className="stack" style={{ gap: 10 }}>
         <Meter
-          label="Claims with at least partial support"
-          value={run.reliability.evidence_coverage}
-          detail={percent(run.reliability.evidence_coverage)}
+          label="Evidence coverage (claims with a validated link)"
+          value={coverage}
+          detail={percent(coverage)}
           tone="green"
         />
-        <Meter
-          label="Recovery attempts used"
-          value={bound ? run.recovery_attempts / bound : 0}
-          detail={`${run.recovery_attempts} / ${bound ?? '—'}`}
-          tone="amber"
-        />
-        <Meter
-          label="Context term coverage"
-          value={run.context_validation.query_term_coverage}
-          detail={percent(run.context_validation.query_term_coverage)}
-        />
+        {!run.restored && bound ? (
+          <Meter
+            label="Recovery attempts used"
+            value={run.recovery_attempts / bound}
+            detail={`${run.recovery_attempts} / ${bound}`}
+            tone="amber"
+          />
+        ) : null}
+        {!run.restored ? (
+          <Meter
+            label="Context term coverage"
+            value={run.context_validation.query_term_coverage}
+            detail={percent(run.context_validation.query_term_coverage)}
+          />
+        ) : null}
+      </div>
+
+      {summary?.summary ? (
+        <div className="score-summary">
+          <Info size={12} aria-hidden />
+          <span>{summary.summary}</span>
+        </div>
+      ) : null}
+
+      <div className="row-wrap">
+        <span className="chip">
+          Versions compared <b>{versions}</b>
+        </span>
+        <span className="chip">
+          Model-assisted <b>{summary?.assisted_claims ?? 0}</b>
+        </span>
+        <span className="chip">
+          Invalid citations{' '}
+          <b>{run.restored ? 'not stored' : (summary?.invalid_citation_ids?.length ?? 0)}</b>
+        </span>
       </div>
 
       <details className="defs">
@@ -137,24 +163,35 @@ export function ReliabilityScorecard({ run, bound }: { run: AskResult; bound?: n
         </summary>
         <ul>
           <li>
-            <b>Evidence coverage</b> = claims labelled Supported or Partially Supported ÷ total
-            claims. One best-matching passage per claim.
+            <b>Total claims</b> = atomic claims persisted for this run after decomposition. One
+            sentence can yield several claims; meta or non-factual text is excluded.
           </li>
           <li>
-            <b>Supported</b> requires term overlap ≥ 0.60 with the best passage; <b>Partial</b> is
-            0.30–0.60; below that the claim is <b>Unsupported</b>.
+            <b>Supported</b> = claims whose numbers and years all occur in one retrieved passage and
+            whose content-term coverage is ≥ 0.60.
           </li>
           <li>
-            <b>Contradicted</b> counts numeric conflicts between documents covering the same year,
-            plus claims labelled Contradicted.
+            <b>Contradicted</b> = claims whose numeric value disagrees with an on-topic passage
+            (coverage ≥ 0.45 for percentages/durations, ≥ 0.60 for bare integers) for the same
+            academic session or version.
           </li>
           <li>
-            <b>Context term coverage</b> = question terms present anywhere in the retrieved set ÷
-            question terms. It is a retrieval screen, not a confidence score.
+            <b>Insufficient</b> = claims with neither a qualifying supporting nor contradicting
+            passage. Missing, off-topic or unknown-version evidence lands here rather than being
+            presented as fact.
           </li>
           <li>
-            Labels come from a transparent lexical heuristic. They are not a model-assisted factual
-            judgement and not a guarantee of correctness.
+            <b>Evidence coverage</b> = claims with at least one validated evidence link ÷ total
+            claims. It measures attribution, not truth.
+          </li>
+          <li>
+            <b>Passage conflicts</b> = contradictions between two retrieved passages. Different
+            document versions or academic sessions are counted separately as version differences,
+            never automatically as contradictions.
+          </li>
+          <li>
+            <b>Not a reliability score.</b> These are transparent heuristic counts. Model confidence
+            is never treated as factual correctness, and no probabilistic accuracy is implied.
           </li>
         </ul>
       </details>

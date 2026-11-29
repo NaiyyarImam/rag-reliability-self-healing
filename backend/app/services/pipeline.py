@@ -2,7 +2,8 @@ import uuid
 
 from . import bm25, hybrid, rerank, semantic
 from .retrieval import retrieve, terms
-from .validation import validate_context, extract_claims, verify_claims
+from .validation import validate_context
+from .claims import decompose, verify_all, detect_evidence_conflicts, summarize
 from .generation import generate
 from ..config import settings
 
@@ -42,6 +43,8 @@ def fetch(db, question: str, k: int):
 
 
 def ask(db, question: str, demo_mode: bool = True, top_k: int | None = None):
+    decomposition = {"excluded": []}
+    verification_meta = {"method": "rule_based_evidence_v1"}
     logs=[{"attempt":0,"stage":"retrieval","message":f"Initial retrieval started using the {settings.retrieval_mode} method."}]
     k=top_k or settings.top_k; chunks=fetch(db,question,k)
     context=validate_context(question,chunks)
@@ -74,11 +77,16 @@ def ask(db, question: str, demo_mode: bool = True, top_k: int | None = None):
     else:
         answer,provider=generate(question,chunks,demo_mode)
         logs.append({"attempt":attempts,"stage":"generation","message":f"Answer generated using {provider}."})
-        claims=extract_claims(answer); verification=verify_claims(claims,chunks)
+        decomposition=decompose(answer)
+        claims=decomposition["claims"]
+        verification=verify_all(claims,chunks,use_model=provider=="ollama")
+        verification_meta=verification["meta"]
+        verification=verification["claims"]
+        logs.append({"attempt":attempts,"stage":"claim_decomposition","message":f"Decomposed the answer into {len(claims)} atomic claims; {len(decomposition['excluded'])} non-factual segments excluded."})
         if provider=="ollama":
-            while any(item["label"] in ("Unsupported", "Partially Supported", "Contradicted") for item in verification) and attempts < settings.max_recovery_attempts:
+            while any(item["status"] != "SUPPORTED" for item in verification) and attempts < settings.max_recovery_attempts:
                 attempts+=1
-                failed=" ".join(item["claim"] for item in verification if item["label"]!="Supported")
+                failed=" ".join(item["text"] for item in verification if item["status"]!="SUPPORTED")
                 reformulated=question+" "+" ".join(terms(failed))
                 logs.append({"attempt":attempts,"stage":"reformulation","message":"Reformulated the question around claims that lacked full evidence support."})
                 more=fetch(db,reformulated,k+attempts)
@@ -91,24 +99,45 @@ def ask(db, question: str, demo_mode: bool = True, top_k: int | None = None):
                     break
                 answer,provider=generate(question,chunks,demo_mode=False)
                 logs.append({"attempt":attempts,"stage":"regeneration","message":"Answer regenerated with the expanded evidence set."})
-                claims=extract_claims(answer); verification=verify_claims(claims,chunks)
+                decomposition=decompose(answer); claims=decomposition["claims"]
+                verification=verify_all(claims,chunks,use_model=True)
+                verification_meta=verification["meta"]; verification=verification["claims"]
                 logs.append({"attempt":attempts,"stage":"revalidation","message":f"Rechecked {len(verification)} claims against the retrieved chunks."})
             if context["contradiction_candidates"]:
                 detail="; ".join(f"{item['sources'][0]} and {item['sources'][1]} report different values for {', '.join(item['period'])}" for item in context["contradiction_candidates"])
                 answer=f"Conflicting evidence: {detail}. I cannot establish which value applies, so I am withholding a verified answer."
                 claims=[]; verification=[]; provider="none"; validated=False; status="LOW"
-            elif any(item["label"] in ("Unsupported", "Partially Supported", "Contradicted") for item in verification):
+            elif any(item["status"] != "SUPPORTED" for item in verification):
                 answer="Insufficient evidence: answer claims remained unsupported after the configured recovery attempts, so the generated answer was withheld."
                 claims=[]; verification=[]; provider="none"; validated=False; status="INSUFFICIENT EVIDENCE"
                 logs.append({"attempt":attempts,"stage":"abstention","message":"Answer verification still failed after bounded regeneration; unsupported answer withheld."})
             else:
-                supported=sum(x['label']=="Supported" for x in verification); unsupported=sum(x['label']=="Unsupported" for x in verification)
-                validated=bool(verification) and all(x["label"]=="Supported" for x in verification)
-                status="HIGH" if validated else "MODERATE" if supported or any(x["label"]=="Partially Supported" for x in verification) else "LOW"
-                logs.append({"attempt":attempts,"stage":"verification","message":f"Verified {supported} supported and {unsupported} unsupported claims; labels are heuristic."})
+                supported=sum(x['status']=='SUPPORTED' for x in verification); insufficient=sum(x['status']=='INSUFFICIENT' for x in verification)
+                validated=bool(verification) and all(x["status"]=="SUPPORTED" for x in verification)
+                status="HIGH" if validated else "MODERATE" if supported else "LOW"
+                logs.append({"attempt":attempts,"stage":"verification","message":f"Verified {supported} supported and {insufficient} insufficient claims with evidence-bound rules."})
         else:
-            supported=sum(x['label']=="Supported" for x in verification); unsupported=sum(x['label']=="Unsupported" for x in verification)
-            validated=bool(verification) and all(x["label"]=="Supported" for x in verification)
-            status="HIGH" if validated else "MODERATE" if supported or any(x["label"]=="Partially Supported" for x in verification) else "LOW"
-            logs.append({"attempt":attempts,"stage":"verification","message":f"Verified {supported} supported and {unsupported} unsupported claims; labels are heuristic."})
-    return {"id":str(uuid.uuid4()),"question":question,"answer":answer,"provider":provider,"chunks":chunks,"context_validation":context,"claims":verification,"reliability":{"status":status,"evidence_coverage":round(sum(x['label'] in ('Supported','Partially Supported') for x in verification)/max(1,len(verification)),3) if verification else 0,"supported_claim_count":sum(x['label']=='Supported' for x in verification),"unsupported_claim_count":sum(x['label']=='Unsupported' for x in verification),"contradicted_claim_count":len(context['contradiction_candidates'])+sum(x['label']=='Contradicted' for x in verification),"verification_status":"conflict_detected" if context['contradiction_candidates'] else "heuristic" if verification else "not_applicable"},"recovery_attempts":attempts,"recovery_log":logs,"validated":validated,"retrieval_mode":settings.retrieval_mode}
+            supported=sum(x['status']=='SUPPORTED' for x in verification); insufficient=sum(x['status']=='INSUFFICIENT' for x in verification)
+            validated=bool(verification) and all(x["status"]=="SUPPORTED" for x in verification)
+            status="HIGH" if validated else "MODERATE" if supported else "LOW"
+            logs.append({"attempt":attempts,"stage":"verification","message":f"Verified {supported} supported and {insufficient} insufficient claims with evidence-bound rules."})
+    # Conflict detection runs on the final evidence set so documents from
+    # different sessions are reported as versions, not contradictions.
+    conflicts=detect_evidence_conflicts(chunks)
+    for item in verification:
+        if not item.get("id"):
+            item["id"] = str(uuid.uuid4())
+    summary=summarize(verification,conflicts,verification_meta if verification else None)
+    covered=sum(1 for x in verification if x['supporting_evidence'] or x['contradicting_evidence'])
+    return {"id":str(uuid.uuid4()),"question":question,"answer":answer,"provider":provider,"chunks":chunks,"context_validation":context,"claims":verification,
+            "claim_summary":{**summary,"excluded_segments":len(decomposition.get('excluded',[]))},
+            "evidence_conflicts":conflicts,
+            "reliability":{"status":status,
+                "evidence_coverage":round(covered/max(1,len(verification)),3) if verification else 0,
+                "total_claim_count":len(verification),
+                "supported_claim_count":sum(x['status']=='SUPPORTED' for x in verification),
+                "insufficient_claim_count":sum(x['status']=='INSUFFICIENT' for x in verification),
+                "contradicted_claim_count":len([c for c in conflicts if c['is_contradiction']])+sum(x['status']=='CONTRADICTED' for x in verification),
+                "verification_status":("conflict_detected" if context['contradiction_candidates']
+                    else verification_meta['method'] if verification else "not_applicable")},
+            "recovery_attempts":attempts,"recovery_log":logs,"validated":validated,"retrieval_mode":settings.retrieval_mode}

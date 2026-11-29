@@ -17,6 +17,10 @@ export type Stats = {
   insufficient_evidence: number;
   successful_recoveries?: number;
   conflicted_runs?: number;
+  claims?: number;
+  supported_claims?: number;
+  contradicted_claims?: number;
+  insufficient_claims?: number;
   status_breakdown?: StatusCount[];
   average_chunks_per_document?: number;
   latest_run_at?: string | null;
@@ -221,11 +225,96 @@ export type RetrievalStatus = {
   };
 };
 
-export type Claim = {
-  claim: string;
-  label: 'Supported' | 'Partially Supported' | 'Unsupported' | 'Contradicted' | string;
-  support_ratio: number;
-  evidence: EvidenceChunk | null;
+/* ------------------------------ CP3-C claim verification ------------------------------ */
+
+export type ClaimStatus = 'SUPPORTED' | 'CONTRADICTED' | 'INSUFFICIENT';
+
+export type ClaimVersion = {
+  label: string;
+  year: number | null;
+  session: string | null;
+  effective: string;
+  years: number[];
+};
+
+export type ClaimAttributes = {
+  numbers: { value: number; unit: string | null; raw: string }[];
+  years: number[];
+  sessions: number[][];
+  dates: { month: string; year: number; raw: string }[];
+  entities: string[];
+  negated: boolean;
+};
+
+export type ClaimEvidenceLink = {
+  chunk_id: string;
+  document_id: string;
+  document_name: string;
+  page: number | null;
+  text: string;
+  role: 'supports' | 'contradicts' | string;
+  score: number;
+  coverage?: number;
+  rank: number | null;
+  retrieval_method: string | null;
+  numeric_state?: string;
+  year_state?: string;
+  reason?: string;
+  version?: ClaimVersion;
+};
+
+export type ClaimRecord = {
+  id: string;
+  index: number;
+  text: string;
+  source_sentence: string;
+  kind: string;
+  status: ClaimStatus | string;
+  method: string;
+  evidence_strength: number;
+  explanation: string;
+  attributes: ClaimAttributes;
+  supporting_evidence: ClaimEvidenceLink[];
+  contradicting_evidence: ClaimEvidenceLink[];
+  version_differences?: string[];
+};
+
+export type ConflictSide = {
+  chunk_id: string;
+  document_id: string;
+  document_name: string;
+  page: number | null;
+  version: ClaimVersion;
+  retrieval_method: string | null;
+  rank: number | null;
+};
+
+export type EvidenceConflict = {
+  kind: string;
+  is_contradiction: boolean;
+  topic_overlap: number;
+  left: ConflictSide;
+  right: ConflictSide;
+  left_value: string | null;
+  right_value: string | null;
+  unit: string | null;
+  reason: string;
+};
+
+export type ClaimSummary = {
+  total_claims: number;
+  supported: number;
+  contradicted: number;
+  insufficient: number;
+  evidence_coverage: number;
+  method: string;
+  assisted_claims?: number;
+  model_error?: string | null;
+  invalid_citation_ids?: string[];
+  evidence_conflicts?: number;
+  version_differences?: number;
+  summary?: string;
+  excluded_segments?: number;
 };
 
 export type ContextValidation = {
@@ -256,7 +345,9 @@ export type Reliability = {
   status: string;
   evidence_coverage: number;
   supported_claim_count: number;
-  unsupported_claim_count: number;
+  unsupported_claim_count?: number;
+  insufficient_claim_count?: number;
+  total_claim_count?: number;
   contradicted_claim_count: number;
   verification_status: string;
 };
@@ -268,10 +359,42 @@ export type AskResult = {
   provider: string;
   chunks: EvidenceChunk[];
   context_validation: ContextValidation;
-  claims: Claim[];
+  claims: ClaimRecord[];
+  claim_summary?: ClaimSummary;
+  evidence_conflicts?: EvidenceConflict[];
+  restored?: boolean;
   reliability: Reliability;
   recovery_attempts: number;
   recovery_log: RecoveryEvent[];
   validated: boolean;
   retrieval_mode?: RetrievalMode;
+};
+
+export type StoredRunMeta = {
+  id: string;
+  question: string;
+  answer: string;
+  status: string;
+  validated: boolean;
+  created_at: string;
+  recovery_attempts: number;
+};
+
+export type StoredVerification = {
+  run: StoredRunMeta | null;
+  claims: ClaimRecord[];
+  evidence_conflicts: EvidenceConflict[];
+  summary: {
+    total_claims: number;
+    supported: number;
+    contradicted: number;
+    insufficient: number;
+    evidence_coverage: number;
+    method?: string;
+    assisted_claims?: number;
+    invalid_citation_ids?: string[];
+    evidence_conflicts?: number;
+    version_differences?: number;
+    meta_persisted?: boolean;
+  } | null;
 };

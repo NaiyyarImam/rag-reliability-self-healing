@@ -193,7 +193,7 @@ def test_migration_is_idempotent_and_preserves_rows(tmp_path, monkeypatch):
     second = migration.run_migrations(engine)
 
     assert first["already_current"] is False
-    assert first["schema_version_after"] == 1
+    assert first["schema_version_after"] == migration.SCHEMA_VERSION
     assert first["backup"] and first["backup"]["verified"] is True
     assert first["data_preserved"] is True
     assert second["already_current"] is True
@@ -207,6 +207,8 @@ def test_migration_is_idempotent_and_preserves_rows(tmp_path, monkeypatch):
     try:
         columns = {row[1] for row in connection.execute("pragma table_info(chunk_embeddings)")}
         assert columns == {"chunk_id", "model", "dim", "vector", "created_at"}
+        claim_columns = {row[1] for row in connection.execute("pragma table_info(claims)")}
+        assert {"id", "run_id", "ordinal", "status", "method", "explanation"} <= claim_columns
     finally:
         connection.close()
 

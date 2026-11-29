@@ -1,9 +1,11 @@
 """Additive, idempotent database migration with a verified backup.
 
-The CP3-B schema change only adds the ``chunk_embeddings`` table and its index.
-It never rewrites ``documents``, ``chunks`` or ``query_runs``. Before the first
-change the SQLite file is copied, and the copy is verified (integrity check plus
-matching row counts) so a failed migration can be rolled back by hand.
+The CP3-B change only added the ``chunk_embeddings`` table and its index; CP3-C
+adds the claim-level tables (``claims``, ``claim_evidence``, ``evidence_conflicts``).
+No migration rewrites ``documents``, ``chunks``, ``query_runs`` or
+``chunk_embeddings``. Before each upgrade the SQLite file is copied, and the copy
+is verified (integrity check plus matching row counts) so a failed migration can
+be rolled back by hand.
 """
 
 from __future__ import annotations
@@ -16,7 +18,7 @@ from pathlib import Path
 
 from sqlalchemy import text
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 LAST_REPORT: dict | None = None
 
@@ -32,7 +34,53 @@ DDL = (
     )
     """,
     "CREATE INDEX IF NOT EXISTS ix_chunk_embeddings_model ON chunk_embeddings (model)",
+    """
+    CREATE TABLE IF NOT EXISTS claims (
+        id VARCHAR PRIMARY KEY,
+        run_id VARCHAR NOT NULL REFERENCES query_runs(id),
+        ordinal INTEGER NOT NULL,
+        text TEXT NOT NULL,
+        source_sentence TEXT NOT NULL,
+        kind VARCHAR NOT NULL,
+        status VARCHAR NOT NULL,
+        method VARCHAR NOT NULL,
+        evidence_strength FLOAT NOT NULL,
+        explanation TEXT NOT NULL,
+        attributes_json TEXT NOT NULL,
+        created_at DATETIME NOT NULL
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS ix_claims_run_id ON claims (run_id)",
+    """
+    CREATE TABLE IF NOT EXISTS claim_evidence (
+        id VARCHAR PRIMARY KEY,
+        claim_id VARCHAR NOT NULL REFERENCES claims(id),
+        chunk_id VARCHAR NOT NULL REFERENCES chunks(id),
+        role VARCHAR NOT NULL,
+        score FLOAT NOT NULL,
+        rank INTEGER,
+        retrieval_method VARCHAR,
+        reason TEXT NOT NULL
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS ix_claim_evidence_claim_id ON claim_evidence (claim_id)",
+    "CREATE INDEX IF NOT EXISTS ix_claim_evidence_chunk_id ON claim_evidence (chunk_id)",
+    """
+    CREATE TABLE IF NOT EXISTS evidence_conflicts (
+        id VARCHAR PRIMARY KEY,
+        run_id VARCHAR NOT NULL REFERENCES query_runs(id),
+        kind VARCHAR NOT NULL,
+        is_contradiction BOOLEAN NOT NULL,
+        left_chunk_id VARCHAR NOT NULL,
+        right_chunk_id VARCHAR NOT NULL,
+        detail_json TEXT NOT NULL,
+        created_at DATETIME NOT NULL
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS ix_evidence_conflicts_run_id ON evidence_conflicts (run_id)",
 )
+
+REQUIRED_TABLES = ("chunk_embeddings", "claims", "claim_evidence", "evidence_conflicts")
 
 DATA_TABLES = ("documents", "chunks", "query_runs")
 
@@ -121,17 +169,19 @@ def run_migrations(engine) -> dict:
     before_version = schema_version(engine)
     path = sqlite_path(engine)
     counts_before = table_counts(path) if path else {}
-    has_table = False
+    present: set[str] = set()
     if path:
         connection = sqlite3.connect(path)
         try:
-            has_table = bool(
-                connection.execute(
-                    "select 1 from sqlite_master where type='table' and name='chunk_embeddings'"
-                ).fetchone()
-            )
+            present = {
+                row[0]
+                for row in connection.execute(
+                    "select name from sqlite_master where type='table'"
+                )
+            }
         finally:
             connection.close()
+    has_table = all(name in present for name in REQUIRED_TABLES)
 
     if before_version >= SCHEMA_VERSION and has_table:
         LAST_REPORT = {
@@ -162,7 +212,7 @@ def run_migrations(engine) -> dict:
         "backup": backup,
         "counts_before": counts_before,
         "counts_after": counts_after,
-        "applied": ["chunk_embeddings", "ix_chunk_embeddings_model"],
+        "applied": ["chunk_embeddings", "claims", "claim_evidence", "evidence_conflicts"],
         "integrity": integrity,
         "data_preserved": preserved,
         "verified": bool(integrity == "ok" and preserved and (backup is None or backup["verified"])),

@@ -156,7 +156,7 @@ export default function LiveIntelligencePage() {
     {
       id: 'verification',
       label: 'Claim verification',
-      summary: 'Lexical support per claim',
+      summary: 'Atomic claims · three outcomes',
       icon: CheckCircle2,
       state: reached.has('verification') || reached.has('revalidation')
         ? 'done'
@@ -165,7 +165,7 @@ export default function LiveIntelligencePage() {
           : 'idle',
       output: lastRun
         ? lastRun.claims.length
-          ? `${lastRun.reliability.supported_claim_count} supported, ${lastRun.claims.filter((claim) => claim.label === 'Partially Supported').length} partial, ${lastRun.reliability.unsupported_claim_count} unsupported. Labels are heuristic, not model-assisted.`
+          ? `${lastRun.claim_summary?.supported ?? lastRun.reliability.supported_claim_count} supported, ${lastRun.claim_summary?.contradicted ?? 0} contradicted, ${lastRun.claim_summary?.insufficient ?? 0} insufficient. Evidence-bound verdicts, not model confidence.`
           : 'No claims existed to verify because the answer was withheld.'
         : 'Verification runs after generation.',
     },

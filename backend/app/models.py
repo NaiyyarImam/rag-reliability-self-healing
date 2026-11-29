@@ -47,3 +47,49 @@ class QueryRun(Base):
     recovery_attempts: Mapped[int] = mapped_column(Integer, default=0)
     validated: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=lambda: datetime.now(UTC))
+
+
+class Claim(Base):
+    """CP3-C: one atomic, independently verified claim of a stored answer."""
+
+    __tablename__ = "claims"
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    run_id: Mapped[str] = mapped_column(ForeignKey("query_runs.id", ondelete="CASCADE"), index=True)
+    ordinal: Mapped[int] = mapped_column(Integer)
+    text: Mapped[str] = mapped_column(Text)
+    source_sentence: Mapped[str] = mapped_column(Text)
+    kind: Mapped[str] = mapped_column(String, default="factual")
+    status: Mapped[str] = mapped_column(String)
+    method: Mapped[str] = mapped_column(String)
+    evidence_strength: Mapped[float] = mapped_column(Float, default=0.0)
+    explanation: Mapped[str] = mapped_column(Text, default="")
+    attributes_json: Mapped[str] = mapped_column(Text, default="{}")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=lambda: datetime.now(UTC))
+
+
+class ClaimEvidence(Base):
+    """CP3-C: a validated link between a claim and a retrieved chunk."""
+
+    __tablename__ = "claim_evidence"
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    claim_id: Mapped[str] = mapped_column(ForeignKey("claims.id", ondelete="CASCADE"), index=True)
+    chunk_id: Mapped[str] = mapped_column(ForeignKey("chunks.id", ondelete="CASCADE"), index=True)
+    role: Mapped[str] = mapped_column(String)
+    score: Mapped[float] = mapped_column(Float, default=0.0)
+    rank: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    retrieval_method: Mapped[str | None] = mapped_column(String, nullable=True)
+    reason: Mapped[str] = mapped_column(Text, default="")
+
+
+class EvidenceConflict(Base):
+    """CP3-C: a version-aware disagreement between two retrieved passages."""
+
+    __tablename__ = "evidence_conflicts"
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    run_id: Mapped[str] = mapped_column(ForeignKey("query_runs.id", ondelete="CASCADE"), index=True)
+    kind: Mapped[str] = mapped_column(String)
+    is_contradiction: Mapped[bool] = mapped_column(Boolean, default=False)
+    left_chunk_id: Mapped[str] = mapped_column(String)
+    right_chunk_id: Mapped[str] = mapped_column(String)
+    detail_json: Mapped[str] = mapped_column(Text, default="{}")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=lambda: datetime.now(UTC))

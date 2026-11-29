@@ -174,19 +174,17 @@ export default function OverviewPage() {
         />
         <StatCard
           label="Claims verified"
-          value="—"
+          value={formatNumber(stats?.claims)}
           icon={ShieldCheck}
-          note="Claim counts are not persisted yet"
+          note={`${formatNumber(stats?.supported_claims)} supported · ${formatNumber(stats?.contradicted_claims)} contradicted`}
           loading={loading}
-          unavailable
         />
         <StatCard
-          label="Unsupported claims"
-          value="—"
+          label="Insufficient claims"
+          value={formatNumber(stats?.insufficient_claims)}
           icon={ShieldAlert}
-          note="Recorded per run, not aggregated yet"
+          note="Persisted claim verdicts"
           loading={loading}
-          unavailable
         />
         <StatCard
           label="Recovery attempts"
@@ -212,8 +210,9 @@ export default function OverviewPage() {
       </div>
 
       <p className="note" style={{ marginBottom: 18 }}>
-        Claim-level totals show an honest “—” because claims and recovery traces are not persisted
-        per run in this checkpoint. Every other figure is aggregated from stored documents and runs.
+        Claim totals come from persisted verification rows. Runs recorded before claim storage
+        existed are not counted, so the totals describe stored claim verdicts rather than every
+        answer ever generated.
       </p>
 
       <div className="split" style={{ marginBottom: 16 }}>
