@@ -1,0 +1,353 @@
+'use client';
+
+import Link from 'next/link';
+import { useState } from 'react';
+import {
+  Activity,
+  CheckCircle2,
+  Clock3,
+  Layers,
+  MessageSquare,
+  Network,
+  RefreshCw,
+  Search,
+  ShieldCheck,
+  Sparkles,
+  type LucideIcon,
+} from 'lucide-react';
+import {
+  Badge,
+  Card,
+  EmptyState,
+  Notice,
+  PageHeader,
+  StatusBadge,
+} from '../../components/ui';
+import { useWorkspace } from '../../components/workspace-provider';
+import { formatDateTime, percent } from '../../lib/format';
+
+type StageState = 'done' | 'skipped' | 'unavailable' | 'idle';
+
+type Stage = {
+  id: string;
+  label: string;
+  summary: string;
+  icon: LucideIcon;
+  state: StageState;
+  output: string;
+};
+
+const STATE_LABEL: Record<StageState, string> = {
+  done: 'Completed',
+  skipped: 'Skipped',
+  unavailable: 'Not instrumented',
+  idle: 'Waiting',
+};
+
+function stateTone(state: StageState) {
+  if (state === 'done') return 'success' as const;
+  if (state === 'skipped') return 'warn' as const;
+  if (state === 'unavailable') return 'neutral' as const;
+  return 'neutral' as const;
+}
+
+export default function LiveIntelligencePage() {
+  const { lastRun, lastRunAt, settings, ollama } = useWorkspace();
+  const [selected, setSelected] = useState(0);
+
+  const stages = lastRun?.recovery_log.map((event) => event.stage) ?? [];
+  const reached = new Set(stages);
+  const chunks = lastRun?.chunks ?? [];
+  const documents = Array.from(
+    chunks.reduce((map, chunk) => {
+      map.set(chunk.document_name, (map.get(chunk.document_name) ?? 0) + 1);
+      return map;
+    }, new Map<string, number>()),
+  );
+
+  const stageList: Stage[] = [
+    {
+      id: 'query',
+      label: 'Query received',
+      summary: 'Question accepted by the API',
+      icon: MessageSquare,
+      state: lastRun ? 'done' : 'idle',
+      output: lastRun
+        ? `“${lastRun.question}” — recorded as run ${lastRun.id.slice(0, 8)}.`
+        : 'No question has been submitted in this session.',
+    },
+    {
+      id: 'analysis',
+      label: 'Query analysis',
+      summary: 'Intent and term analysis',
+      icon: Search,
+      state: lastRun ? 'unavailable' : 'idle',
+      output:
+        'The backend does not run a separate query-analysis stage. Term extraction happens inside retrieval and context validation; there is no analysis event to report.',
+    },
+    {
+      id: 'retrieval',
+      label: 'Document retrieval',
+      summary: 'Session-aware top-K selection',
+      icon: Layers,
+      state: reached.has('retrieval') ? 'done' : lastRun ? 'skipped' : 'idle',
+      output: lastRun
+        ? `${chunks.length} passages returned from ${documents.length} document${
+            documents.length === 1 ? '' : 's'
+          } (top K ${settings?.top_k ?? '—'}, threshold ${
+            settings ? settings.similarity_threshold.toFixed(2) : '—'
+          }).`
+        : 'Retrieval runs before any other stage.',
+    },
+    {
+      id: 'search',
+      label: 'Semantic and lexical search',
+      summary: 'Hybrid ranking — lexical only today',
+      icon: Network,
+      state: lastRun ? 'unavailable' : 'idle',
+      output:
+        'Only lexical cosine similarity over stored term-frequency vectors is implemented. Semantic embeddings and BM25 fusion arrive in checkpoint CP3-B, so no hybrid event exists yet.',
+    },
+    {
+      id: 'ranking',
+      label: 'Evidence ranking',
+      summary: 'Order by relevance score',
+      icon: Activity,
+      state: lastRun && chunks.length ? 'done' : lastRun ? 'skipped' : 'idle',
+      output:
+        lastRun && chunks.length
+          ? `Ranked by lexical score; top score ${Math.max(...chunks.map((chunk) => chunk.score)).toFixed(
+              3,
+            )}. Duplicate chunks are counted during validation.`
+          : 'No passages were available to rank.',
+    },
+    {
+      id: 'validation',
+      label: 'Context validation',
+      summary: 'Coverage, year gap, numeric conflicts',
+      icon: ShieldCheck,
+      state: reached.has('context_validation') ? 'done' : lastRun ? 'skipped' : 'idle',
+      output: lastRun
+        ? `Term coverage ${percent(lastRun.context_validation.query_term_coverage)}; sufficient: ${
+            lastRun.context_validation.sufficient ? 'yes' : 'no'
+          }; year gap: ${lastRun.context_validation.date_gap ? 'detected' : 'none'}; conflict candidates: ${
+            lastRun.context_validation.contradiction_candidates.length
+          }.`
+        : 'Runs after retrieval.',
+    },
+    {
+      id: 'generation',
+      label: 'Answer generation',
+      summary: 'Demo excerpts or local model',
+      icon: Sparkles,
+      state: reached.has('generation') || reached.has('regeneration')
+        ? 'done'
+        : lastRun
+          ? 'skipped'
+          : 'idle',
+      output: lastRun
+        ? lastRun.provider === 'none'
+          ? 'Generation was withheld because evidence was insufficient or contradictory.'
+          : lastRun.provider === 'ollama'
+            ? `Generated by Ollama using ${settings?.ollama_model ?? 'the configured model'}.`
+            : 'Deterministic demo mode returned matching source excerpts without model inference.'
+        : 'Generation receives only validated context.',
+    },
+    {
+      id: 'verification',
+      label: 'Claim verification',
+      summary: 'Lexical support per claim',
+      icon: CheckCircle2,
+      state: reached.has('verification') || reached.has('revalidation')
+        ? 'done'
+        : lastRun
+          ? 'skipped'
+          : 'idle',
+      output: lastRun
+        ? lastRun.claims.length
+          ? `${lastRun.reliability.supported_claim_count} supported, ${lastRun.claims.filter((claim) => claim.label === 'Partially Supported').length} partial, ${lastRun.reliability.unsupported_claim_count} unsupported. Labels are heuristic, not model-assisted.`
+          : 'No claims existed to verify because the answer was withheld.'
+        : 'Verification runs after generation.',
+    },
+    {
+      id: 'recovery',
+      label: 'Recovery, if required',
+      summary: 'Bounded reformulation and re-retrieval',
+      icon: RefreshCw,
+      state: lastRun ? (lastRun.recovery_attempts > 0 ? 'done' : 'skipped') : 'idle',
+      output: lastRun
+        ? `${lastRun.recovery_attempts} of ${settings?.max_recovery_attempts ?? 0} permitted attempts used. Every attempt is recorded in the recovery log.`
+        : 'Recovery only runs when evidence is insufficient or claims fail verification.',
+    },
+    {
+      id: 'decision',
+      label: 'Final reliability decision',
+      summary: 'Return, recover, or abstain',
+      icon: ShieldCheck,
+      state: lastRun ? 'done' : 'idle',
+      output: lastRun
+        ? `Decision ${lastRun.reliability.status}${
+            lastRun.validated ? ' (fully validated)' : ''
+          }. Verification mode: ${lastRun.reliability.verification_status}.`
+        : 'The decision is stored with the run.',
+    },
+  ];
+
+  const current = stageList[Math.min(selected, stageList.length - 1)];
+
+  return (
+    <>
+      <PageHeader
+        eyebrow="Pipeline observability"
+        title="Live intelligence"
+        description="The ten stages a question passes through, with the real stage log and outputs recorded for the latest run in this session."
+        actions={<Badge tone="warn" dot>Recorded trace · SSE pending</Badge>}
+      />
+
+      <div style={{ marginBottom: 16 }}>
+        <Notice>
+          <b>Recorded, not streamed.</b> Server-sent stage events are still planned. These states come
+          from the run log returned by the backend; stages the backend does not instrument are marked
+          “not instrumented” instead of being animated. Durations are not shown because they are not
+          measured yet.
+        </Notice>
+      </div>
+
+      <div className="split">
+        <Card
+          title="Processing pipeline"
+          description={
+            lastRun
+              ? `Run ${lastRun.id.slice(0, 8)} · ${lastRunAt ? formatDateTime(lastRunAt) : 'this session'}`
+              : 'Ask a question to populate the trace.'
+          }
+          actions={
+            lastRun ? (
+              <StatusBadge status={lastRun.reliability.status} />
+            ) : (
+              <Badge tone="neutral">No run</Badge>
+            )
+          }
+        >
+          <div className="flow">
+            {stageList.map((stage, index) => {
+              const Icon = stage.icon;
+              return (
+                <button
+                  type="button"
+                  key={stage.id}
+                  className={`flow-step ${stage.state} ${index === selected ? 'selected' : ''}`}
+                  onClick={() => setSelected(index)}
+                  aria-pressed={index === selected}
+                >
+                  <span className="flow-dot">
+                    <Icon size={12} aria-hidden />
+                  </span>
+                  <span>
+                    <span className="flow-name">
+                      {stage.label}
+                      {stage.id === 'verification' && lastRun?.claims.length ? (
+                        <span className="mono" style={{ color: 'var(--muted-2)' }}>
+                          {lastRun.claims.length} claims
+                        </span>
+                      ) : null}
+                    </span>
+                    <span className="flow-sub">{stage.summary}</span>
+                  </span>
+                  <span className="flow-state">
+                    <Badge tone={stateTone(stage.state)} dot>
+                      {STATE_LABEL[stage.state]}
+                    </Badge>
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </Card>
+
+        <div className="stack">
+          <Card
+            title={current.label}
+            description={`Stage ${selected + 1} of ${stageList.length}`}
+            actions={<Badge tone={stateTone(current.state)} dot>{STATE_LABEL[current.state]}</Badge>}
+          >
+            <p style={{ fontSize: 12.5, color: 'var(--text-2)', lineHeight: 1.7 }}>{current.output}</p>
+            <div className="list" style={{ marginTop: 12 }}>
+              <div className="list-row">
+                <Clock3 size={13} color="#8492a9" aria-hidden />
+                <span className="grow row-title">Duration</span>
+                <span className="note">not measured</span>
+              </div>
+              <div className="list-row">
+                <Activity size={13} color="#8492a9" aria-hidden />
+                <span className="grow row-title">Source</span>
+                <span className="note">backend run log</span>
+              </div>
+            </div>
+          </Card>
+
+          <Card
+            title="Documents in this run"
+            description={
+              documents.length
+                ? `${documents.length} source documents contributed evidence.`
+                : 'No evidence documents for this run.'
+            }
+          >
+            {documents.length ? (
+              <div className="list">
+                {documents.map(([name, count]) => (
+                  <div className="list-row" key={name}>
+                    <Layers size={13} color="#708cff" aria-hidden />
+                    <span className="grow row-title">{name}</span>
+                    <span className="mono">{count}</span>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="note">Retrieved passages appear here with their document and page.</p>
+            )}
+          </Card>
+
+          {lastRun ? (
+            <Card title="Recorded events" description={`${lastRun.recovery_log.length} log entries`}>
+              <div className="timeline">
+                {lastRun.recovery_log.map((event, index) => (
+                  <div className="timeline-item" key={`${event.stage}-${index}`}>
+                    <span className={`timeline-dot ${event.stage.includes('abstention') ? 'warn' : 'ok'}`}>
+                      {event.attempt}
+                    </span>
+                    <div>
+                      <div className="timeline-head">
+                        <span className="timeline-title">{event.stage.replaceAll('_', ' ')}</span>
+                        <Badge tone="neutral">attempt {event.attempt}</Badge>
+                      </div>
+                      <div className="timeline-msg">{event.message}</div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </Card>
+          ) : (
+            <Card>
+              <EmptyState
+                icon={Sparkles}
+                title="No run in this session"
+                description="Ask a question and its real stage log will appear here after the run completes."
+              >
+                <Link href="/workspace" className="btn btn-secondary btn-sm">
+                  Open AI workspace
+                </Link>
+              </EmptyState>
+            </Card>
+          )}
+
+          <Notice>
+            Ollama is {ollama?.reachable ? 'reachable' : 'not verified'}; live generation uses{' '}
+            <b>{settings?.ollama_model ?? 'the configured model'}</b>. Demo mode never calls it.
+          </Notice>
+        </div>
+      </div>
+    </>
+  );
+}

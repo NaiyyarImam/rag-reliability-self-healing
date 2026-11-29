@@ -1,0 +1,97 @@
+"""Persisted runtime overrides for settings changed from the UI.
+
+Values saved here take precedence over ``.env``/defaults for the running
+config object and are re-applied on the next startup. ``backend/.env`` is
+never written or modified: it stays the deployment-level source of truth and
+this file only records explicit user overrides made in the Settings page.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+
+from ..config import settings
+
+# Only these fields may be persisted from the UI. Anything else in the file is
+# ignored rather than blindly applied to the settings object.
+PERSISTED_FIELDS: tuple[str, ...] = (
+    "ollama_url",
+    "ollama_model",
+    "embedding_model",
+    "top_k",
+    "similarity_threshold",
+    "max_recovery_attempts",
+)
+
+# Snapshot of the values the process started with (.env + code defaults), so a
+# reset can return to deployment configuration instead of guessing.
+_STARTUP_VALUES = {field: getattr(settings, field) for field in PERSISTED_FIELDS}
+
+
+def runtime_settings_path() -> Path:
+    configured = os.environ.get("RAGFLOW_RUNTIME_SETTINGS") or settings.runtime_settings_path
+    return Path(configured)
+
+
+def _clean(data: dict) -> dict:
+    """Keep known fields whose values are well formed and in range."""
+    clean: dict = {}
+    if isinstance(data.get("ollama_url"), str) and data["ollama_url"].strip():
+        clean["ollama_url"] = data["ollama_url"].strip()
+    if isinstance(data.get("ollama_model"), str) and data["ollama_model"].strip():
+        clean["ollama_model"] = data["ollama_model"].strip()
+    if isinstance(data.get("embedding_model"), str) and data["embedding_model"].strip():
+        clean["embedding_model"] = data["embedding_model"].strip()
+    if isinstance(data.get("top_k"), int) and not isinstance(data.get("top_k"), bool) and 1 <= data["top_k"] <= 50:
+        clean["top_k"] = data["top_k"]
+    if isinstance(data.get("similarity_threshold"), (int, float)) and not isinstance(data.get("similarity_threshold"), bool):
+        threshold = float(data["similarity_threshold"])
+        if 0.0 <= threshold <= 1.0:
+            clean["similarity_threshold"] = threshold
+    if isinstance(data.get("max_recovery_attempts"), int) and not isinstance(data.get("max_recovery_attempts"), bool):
+        if 0 <= data["max_recovery_attempts"] <= 10:
+            clean["max_recovery_attempts"] = data["max_recovery_attempts"]
+    return clean
+
+
+def load() -> dict:
+    """Read persisted overrides. A missing or corrupt file means 'no overrides'."""
+    path = runtime_settings_path()
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return _clean(raw) if isinstance(raw, dict) else {}
+
+
+def apply(overrides: dict | None = None) -> dict:
+    """Apply overrides to the live settings object and return what was applied."""
+    values = _clean(overrides) if overrides is not None else load()
+    for field, value in values.items():
+        setattr(settings, field, value)
+    return values
+
+
+def save() -> dict:
+    """Persist the current effective values atomically."""
+    payload = {field: getattr(settings, field) for field in PERSISTED_FIELDS}
+    path = runtime_settings_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    temporary.replace(path)
+    return payload
+
+
+def clear() -> dict:
+    """Remove persisted overrides and restore the values the process started with."""
+    path = runtime_settings_path()
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        pass
+    for field, value in _STARTUP_VALUES.items():
+        setattr(settings, field, value)
+    return {field: getattr(settings, field) for field in PERSISTED_FIELDS}

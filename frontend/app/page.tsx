@@ -1,28 +1,559 @@
 'use client';
-import {useEffect,useState} from 'react';
-import {Activity,Archive,BookOpen,CheckCircle2,ChevronRight,CircleHelp,Clock3,FileText,LayoutDashboard,MessageSquare,Network,Plus,RefreshCw,Settings as SettingsIcon,ShieldCheck,Trash2,Upload,Workflow} from 'lucide-react';
-import {API,request} from '../lib/api';
-type Doc={id:string;name:string;status:string;chunk_count:number};
-type Result={id:string;question:string;answer:string;provider:string;chunks:any[];context_validation:any;claims:any[];reliability:any;recovery_attempts:number;recovery_log:any[];validated:boolean};
-const nav=[['Overview',LayoutDashboard],['Knowledge Base',Archive],['Ask RAGFlow',MessageSquare],['Analysis',ShieldCheck],['Recovery Monitor',RefreshCw],['Architecture',Workflow],['Settings',SettingsIcon]] as const;
-export default function Home(){const [page,setPage]=useState('Overview'),[docs,setDocs]=useState<Doc[]>([]),[stats,setStats]=useState<any>({}),[history,setHistory]=useState<any[]>([]),[fileBusy,setFileBusy]=useState(false),[question,setQuestion]=useState(''),[result,setResult]=useState<Result|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[demo,setDemo]=useState(true),[topK,setTopK]=useState(5),[threshold,setThreshold]=useState(.08),[maxRecovery,setMaxRecovery]=useState(2),[endpoint,setEndpoint]=useState('http://localhost:11434'),[model,setModel]=useState('llama3.2');
-const refresh=async()=>{try{const [d,s,h,cfg]=await Promise.all([request('/api/documents'),request('/api/stats'),request('/api/history'),request('/api/settings')]);setDocs(d);setStats(s);setHistory(h);setEndpoint(cfg.ollama_url);setModel(cfg.ollama_model);setTopK(cfg.top_k);setThreshold(cfg.similarity_threshold);setMaxRecovery(cfg.max_recovery_attempts)}catch(e){setError('Backend not connected. Start FastAPI at localhost:8000.')}};
-useEffect(()=>{refresh()},[]);
-async function seed(){setError('');try{await request('/api/demo/seed',{method:'POST'});await refresh()}catch(e:any){setError(e.message)}}
-async function upload(e:any){const files=e.target.files as FileList;if(!files.length)return;setFileBusy(true);const form=new FormData();Array.from(files).forEach(f=>form.append('files',f));try{await request('/api/documents',{method:'POST',body:form});await refresh()}catch(err:any){setError(err.message)}finally{setFileBusy(false);e.target.value=''}}
-async function remove(id:string){try{await request(`/api/documents/${id}`,{method:'DELETE'});await refresh()}catch(e:any){setError(e.message)}}
-async function ask(){if(!question.trim())return;setBusy(true);setError('');setPage('Ask RAGFlow');try{const res=await request('/api/ask',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question,demo_mode:demo,top_k:topK})});setResult(res);await refresh()}catch(e:any){setError(e.message)}finally{setBusy(false)}}
-const sidebar=<aside className="sidebar"><div className="brand"><div className="brandmark"><Network size={18}/></div><span>RAGFlow</span></div><div className="navgroup"><div className="navlabel">Workspace</div>{nav.map(([name,Icon])=><button aria-label={name} title={name} className={`navitem ${page===name?'active':''}`} key={name} onClick={()=>setPage(name)}><Icon size={16}/><span>{name}</span></button>)}</div><div className="sidefoot">Evidence first. Answers with receipts.<br/>Local prototype · v0.1.0</div></aside>;
-const header=<header className="topbar"><div className="crumb">Workspace <ChevronRight size={13} style={{verticalAlign:'middle'}}/> <b>{page}</b></div><div className="user"><span style={{color:'#7c879a'}}>Research workspace</span><div className="avatar">RF</div></div></header>;
-const heading=(eyebrow:string,title:string,sub:string,actions?:any)=><><div className="eyebrow">{eyebrow}</div><div style={{display:'flex',justifyContent:'space-between',alignItems:'end',gap:16}}><div><h1 className="title">{title}</h1><p className="subtitle">{sub}</p></div>{actions}</div></>;
-const uploadControl=<label className="button"><Upload size={14}/>{fileBusy?'Processing…':'Upload documents'}<input type="file" accept=".pdf,.txt,.docx" multiple hidden onChange={upload}/></label>;
-function dashboard(){return <>{heading('Reliability workspace','Good morning, researcher','A live view of your evidence pipeline and recent activity.',<button className="button" onClick={()=>setPage('Ask RAGFlow')}><Plus size={14}/>New question</button>)}<section className="stats">{[['Knowledge documents',stats.documents||0,Archive],['Questions asked',stats.queries||0,MessageSquare],['Validated answers',stats.successful_validations||0,CheckCircle2],['Recovery attempts',stats.recovery_attempts||0,RefreshCw]].map(([l,n,I]:any)=><div className="card stat" key={l}><div><div className="statlabel">{l}</div><div className="statnum">{n}</div></div><div className="staticon"><I size={18}/></div></div>)}</section><div className="grid2"><div className="card"><div className="cardhead"><div className="cardtitle">Recent questions</div><button className="button ghost" onClick={()=>setPage('Recovery Monitor')}>View activity</button></div>{history.length?<div className="activity">{history.slice(0,5).map((h:any)=><div className="activityrow" key={h.id}><div className={`dot ${h.status==='INSUFFICIENT EVIDENCE'?'warn':''}`}/><div className="rowtext">{h.question}<div className="rowmeta">{new Date(h.created_at).toLocaleString()}</div></div><span className={`badge ${h.validated?'':'mod'}`}>{h.status}</span></div>)}</div>:<div className="empty">Ask a question to see real pipeline activity here.</div>}</div><div className="card"><div className="cardhead"><div className="cardtitle">Knowledge base</div><button className="button secondary" onClick={()=>setPage('Knowledge Base')}>Manage</button></div><div style={{font:'600 30px Space Grotesk'}}>{stats.chunks||0}<span className="muted" style={{fontFamily:'DM Sans',marginLeft:8}}>indexed chunks</span></div><div className="footer-note">{docs.length} documents available for evidence retrieval.</div><div className="section">{docs.slice(0,3).map(d=><div className="activityrow" key={d.id}><FileText size={16} color="#665be0"/><div className="rowtext">{d.name}<div className="rowmeta">{d.chunk_count} chunks · processed</div></div></div>)}</div></div></div><div className="card section"><div className="cardhead"><div className="cardtitle">Quick demonstration</div><span className="muted">Illustrative sample policies, not institutional policy</span></div><div style={{display:'flex',alignItems:'center',justifyContent:'space-between',gap:20}}><div style={{fontSize:12,color:'#758198',lineHeight:1.6}}>Load historical attendance policies, then ask about a session they do not cover. RAGFlow should abstain when the available evidence cannot establish the requirement.</div><button className="button secondary" onClick={seed}>Load sample policies</button></div></div></>}
-function knowledge(){return <>{heading('Sources','Knowledge base','Upload, process, and manage the documents used as evidence.',uploadControl)}{error&&<div className="err">{error}</div>}<div className="upload"><Upload size={22} color="#7266df"/><strong>Drop your research documents here</strong><span style={{fontSize:11}}>PDF, TXT, DOCX · text is extracted and chunked locally</span><div style={{marginTop:13}}>{uploadControl}</div></div><div className="card"><div className="cardhead"><div className="cardtitle">Documents <span className="muted">({docs.length})</span></div><button className="button ghost" onClick={seed}>Add demo policies</button></div>{docs.length?<table className="table"><thead><tr><th>Document</th><th>Processing</th><th>Chunks</th><th>Added</th><th></th></tr></thead><tbody>{docs.map(d=><tr key={d.id}><td><div className="filecell"><div className="fileicon"><FileText size={16}/></div>{d.name}</div></td><td><span className="status">{d.status}</span></td><td>{d.chunk_count}</td><td><span className="muted">Indexed</span></td><td><button className="button danger" onClick={()=>remove(d.id)}><Trash2 size={13}/></button></td></tr>)}</tbody></table>:<div className="empty">No documents yet. Upload files or add the illustrative samples.</div>}</div><p className="footer-note">Page numbers are attached only when available in source PDFs. Text and DOCX uploads do not get fabricated page references.</p></>}
-function chat(){return <>{heading('Ask your sources','Ask RAGFlow','Answers are generated from retrieved evidence and checked claim by claim.',<span className="badge" style={{background:demo?'#fff5df':'#e9faf2',color:demo?'#a97719':'#16865e'}}>{demo?'DETERMINISTIC DEMO':'OLLAMA MODE'}</span>)}{error&&<div className="err">{error}</div>}<div className="chatlayout"><div className="card chatbox"><div className="cardhead"><div className="cardtitle">Research conversation</div><button className="button ghost" onClick={()=>setResult(null)}>Clear</button></div><div className="chatmessages">{result?<><div className="msg user">{result.question}</div><div className="msg assistant">{result.answer}</div></>:<div className="empty">Ask a document-based question to inspect retrieval, validation, and recovery.</div>}{busy&&<div className="msg assistant">Running retrieval and evidence checks…</div>}</div><div className="composer"><input value={question} onChange={e=>setQuestion(e.target.value)} onKeyDown={e=>e.key==='Enter'&&ask()} placeholder="Ask about your uploaded documents…"/><button className="button" onClick={ask} disabled={busy}>{busy?'Working…':'Ask'}</button></div><p className="footer-note">{demo?'Demo mode returns actual matching source excerpts; it does not perform LLM inference.':'Ollama mode sends retrieved context to your configured local model.'}</p></div><div className="card"><div className="cardhead"><div className="cardtitle">Run configuration</div><CircleHelp size={15} color="#9ba5b5"/></div><div className="toggleline"><span>Deterministic demo mode</span><input type="checkbox" checked={demo} onChange={e=>setDemo(e.target.checked)}/></div><div className="field"><label>Top K retrieval</label><input className="input" type="number" min={1} max={20} value={topK} onChange={e=>setTopK(+e.target.value)}/></div><div className="field"><label>Available sources</label><div className="help">{docs.length} documents · {stats.chunks||0} chunks</div></div><button className="button secondary" onClick={()=>setPage('Settings')}>Configure system</button></div></div>{result&&<div className="grid2 section"><div className="card"><div className="cardhead"><div className="cardtitle">Reliability assessment</div><span className={`badge ${result.reliability.status==='HIGH'?'':result.reliability.status==='INSUFFICIENT EVIDENCE'?'low':'mod'}`}>{result.reliability.status}</span></div><div className="stats" style={{gridTemplateColumns:'repeat(3,1fr)',margin:0}}><div><div className="statlabel">Evidence coverage*</div><div className="statnum" style={{fontSize:21}}>{Math.round(result.reliability.evidence_coverage*100)}%</div></div><div><div className="statlabel">Supported claims</div><div className="statnum" style={{fontSize:21}}>{result.reliability.supported_claim_count}</div></div><div><div className="statlabel">Unsupported claims</div><div className="statnum" style={{fontSize:21}}>{result.reliability.unsupported_claim_count}</div></div></div><p className="footer-note">*Evidence coverage is supported or partially supported claim count divided by extracted claim count. Checks use transparent lexical overlap heuristics; not a correctness guarantee.</p><div className="section"><div className="cardtitle">Context validation</div><p className="footer-note">Term coverage: {result.context_validation.query_term_coverage} · sufficient: {String(result.context_validation.sufficient)} · {result.context_validation.limitations}</p></div></div><div className="card"><div className="cardhead"><div className="cardtitle">Retrieved evidence</div><span className="muted">{result.chunks.length} chunks</span></div>{result.chunks.map((c:any,i:number)=><div className="source" key={c.chunk_id}><b>[{i+1}] {c.document_name}{c.page?` · page ${c.page}`:''} · score {c.score}</b>{c.text.slice(0,340)}{c.text.length>340?'…':''}</div>)}</div></div>}</>}
-function analysis(){return <>{heading('Verification','Answer analysis','Inspect claim labels and the precise chunks returned by retrieval.')}<div className="grid2"><div className="card"><div className="cardhead"><div className="cardtitle">Claim verification</div><span className="muted">{result?.claims.length||0} claims</span></div>{result?.claims.length?result.claims.map((c:any,i:number)=><div className="claim" key={i}><span className={`pill ${c.label==='Unsupported'||c.label==='Contradicted'?'uns':c.label==='Partially Supported'?'part':''}`}>{c.label}</span><div>{c.claim}</div><div className="footer-note">Evidence overlap: {c.support_ratio} · {c.evidence?.document_name||'No supporting chunk identified'}</div></div>):<div className="empty">Run a question to inspect its factual claims.</div>}</div><div className="card"><div className="cardhead"><div className="cardtitle">Retrieved sources</div></div>{result?.chunks.length?result.chunks.map((c:any,i:number)=><div className="source" key={c.chunk_id}><b>[{i+1}] {c.document_name}{c.page?` · page ${c.page}`:''}</b>{c.text}</div>):<div className="empty">No retrieval run available.</div>}</div></div><div className="card section"><div className="cardtitle">Verification limitations</div><p className="footer-note">Claim extraction splits generated text into sentences. Claim support uses lexical term overlap against retrieved chunks, so semantic paraphrases, negation, and contradictions can be missed. Labels are a transparent prototype heuristic and must not be read as definitive proof. Conflicting-source detection is not yet implemented beyond exposing candidate conflicts in the API.</p></div></>}
-function recovery(){return <>{heading('Self-healing pipeline','Recovery monitor','Review the actual stages and decisions from the latest run.')}<div className="card"><div className="cardhead"><div className="cardtitle">Latest recovery log</div><span className={`badge ${result?.validated?'':'mod'}`}>{result?`${result.recovery_attempts} recovery attempts`:'No run yet'}</span></div>{result?.recovery_log.map((l:any,i:number)=><div className="log" key={i}><div className="lognum">{i+1}</div><div><b style={{textTransform:'capitalize'}}>{l.stage.replaceAll('_',' ')}</b><div className="footer-note">{l.message}</div></div></div>)||<div className="empty">Run a question to create a live recovery trace.</div>}</div><div className="card section"><div className="cardtitle">Pipeline outcomes</div><div className="activity section"><div className="activityrow"><div className="dot"/>Retrieval & context screening<div className="rowmeta">live</div></div><div className="activityrow"><div className="dot warn"/>Bounded reformulation and additional retrieval<div className="rowmeta">up to {maxRecovery}</div></div><div className="activityrow"><div className="dot"/>Evidence-limited generation or abstention<div className="rowmeta">on each run</div></div></div></div></>}
-function architecture(){return <>{heading('System map','Evidence pipeline','A modular, inspectable path from user question to answer or abstention.')}<div className="card"><div className="pipeline">{['Query analysis','Document retrieval','Retrieval validation','Context relevance','Answer generation','Claim extraction','Evidence verification','Reliability assessment'].map((x,i)=><div className={`stage ${result&&i<8?'active':''}`} key={x}><span className="muted">0{i+1}</span><b style={{display:'block',marginTop:8}}>{x}</b><p>{['Question text and retrieval controls','Top-K chunks with original metadata','Relevance and coverage screen','Sufficiency, dates, duplicates, conflicts','Ollama or labelled deterministic demo','Sentence-level factual claim units','Claim-to-chunk overlap checks','Status label and evidence coverage'][i]}</p></div>)}</div><div className="grid2 section"><div className="card" style={{background:'#f8fffb'}}><div className="cardtitle">Validation passes</div><p className="footer-note">Sufficient context proceeds to answer generation and verification. The result exposes cited source chunks and claim labels.</p></div><div className="card" style={{background:'#fffaf1'}}><div className="cardtitle">Validation fails</div><p className="footer-note">The recovery engine expands the query and retrieves again up to its configured bound. If evidence remains insufficient, it abstains.</p></div></div></div></>}
-async function saveSettings(){try{await request('/api/settings',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({ollama_url:endpoint,ollama_model:model,embedding_model:'local-bag-of-words-v1',top_k:topK,similarity_threshold:threshold,max_recovery_attempts:maxRecovery})});setError('');}catch(e:any){setError(e.message)}}
-function settingsPage(){return <>{heading('Configuration','System settings','Tune the local model and retrieval behavior for this prototype.')}<div className="settingsgrid"><div className="card"><div className="cardtitle">Generation provider</div><div className="field"><label>Ollama endpoint</label><input className="input" value={endpoint} onChange={e=>setEndpoint(e.target.value)}/></div><div className="field"><label>Model</label><input className="input" value={model} onChange={e=>setModel(e.target.value)}/><div className="help">Applied to this backend process and can also be set in backend environment variables.</div></div><div className="toggleline"><span>Use deterministic demo responses</span><input type="checkbox" checked={demo} onChange={e=>setDemo(e.target.checked)}/></div><div className="footer-note">Demo responses show retrieved excerpts and are not model inference. Ollama failures return a visible connection error.</div></div><div className="card"><div className="cardtitle">Retrieval and recovery</div><div className="field"><label>Top K · {topK}</label><input className="input" type="range" min={1} max={15} value={topK} onChange={e=>setTopK(+e.target.value)}/></div><div className="field"><label>Similarity threshold · {threshold.toFixed(2)}</label><input className="input" type="range" min={0} max={.5} step={.01} value={threshold} onChange={e=>setThreshold(+e.target.value)}/><div className="help">Lexical cosine similarity threshold; this is a retrieval filter, not factual confidence.</div></div><div className="field"><label>Maximum recovery attempts · {maxRecovery}</label><input className="input" type="range" min={0} max={5} value={maxRecovery} onChange={e=>setMaxRecovery(+e.target.value)}/></div><button className="button secondary" onClick={saveSettings}>Save settings</button>{error&&<div className="err">{error}</div>}</div></div></>}
-const body=page==='Overview'?dashboard():page==='Knowledge Base'?knowledge():page==='Ask RAGFlow'?chat():page==='Analysis'?analysis():page==='Recovery Monitor'?recovery():page==='Architecture'?architecture():settingsPage();
-return <div className="shell">{sidebar}<div className="main">{header}<main className="content">{body}</main></div></div>}
+
+import Link from 'next/link';
+import {
+  Activity,
+  ArrowRight,
+  BookOpen,
+  CheckCircle2,
+  Clock3,
+  Cpu,
+  Database,
+  FileText,
+  Layers,
+  MessageSquare,
+  RefreshCw,
+  Server,
+  ShieldAlert,
+  ShieldCheck,
+  Sparkles,
+} from 'lucide-react';
+import { ActivityChart, StatusChart } from '../components/charts';
+import {
+  Badge,
+  Card,
+  EmptyState,
+  ErrorState,
+  LoadingLines,
+  Meter,
+  PageHeader,
+  StatCard,
+  StatusBadge,
+} from '../components/ui';
+import { useWorkspace } from '../components/workspace-provider';
+import { activitySeries } from '../lib/analytics';
+import { formatDateTime, formatNumber, percent } from '../lib/format';
+
+const FLOW = ['Ask', 'Retrieve', 'Analyze', 'Verify', 'Recover', 'Decide'];
+
+export default function OverviewPage() {
+  const {
+    documents,
+    stats,
+    history,
+    settings,
+    ollama,
+    loading,
+    error,
+    lastRun,
+    lastRunAt,
+    refresh,
+  } = useWorkspace();
+
+  const activity = activitySeries(history);
+  const totalRuns = stats?.queries ?? 0;
+  const validated = stats?.successful_validations ?? 0;
+  const abstained = stats?.insufficient_evidence ?? 0;
+  const validatedShare = totalRuns ? validated / totalRuns : 0;
+  const abstainedShare = totalRuns ? abstained / totalRuns : 0;
+  const statusCounts = stats?.status_breakdown ?? [];
+
+  const modelBadge = (() => {
+    if (!ollama) return <Badge tone="neutral">Model status unavailable</Badge>;
+    if (!ollama.reachable) return <Badge tone="danger">Ollama unreachable</Badge>;
+    if (!ollama.model_available) return <Badge tone="warn">Model not installed</Badge>;
+    return <Badge tone="success">Model ready</Badge>;
+  })();
+
+  return (
+    <>
+      <PageHeader
+        eyebrow="Reliability control room"
+        title="AI command centre"
+        description="Retrieval, evidence screening, claim checks and abstention decisions — summarised from stored runs, never from synthetic activity."
+        actions={
+          <>
+            <Link href="/knowledge" className="btn btn-secondary">
+              <BookOpen size={14} aria-hidden />
+              Knowledge base
+            </Link>
+            <Link href="/workspace" className="btn btn-primary">
+              <Sparkles size={14} aria-hidden />
+              Ask a question
+            </Link>
+          </>
+        }
+      />
+
+      {error ? (
+        <div style={{ marginBottom: 16 }}>
+          <ErrorState message={error} onRetry={() => void refresh()} />
+        </div>
+      ) : null}
+
+      <section className="hero rise" style={{ marginBottom: 18 }}>
+        <div className="eyebrow">
+          <Sparkles size={12} aria-hidden />
+          Evidence-first generation
+        </div>
+        <h2>Grounded answers with receipts — or an explicit abstention.</h2>
+        <p>
+          Each run retrieves local chunks, screens context sufficiency, and checks generated claims
+          against the same evidence. Deterministic demo mode returns real source excerpts; it is
+          never presented as model output.
+        </p>
+
+        <div className="hero-flow" aria-label="Pipeline stages">
+          {FLOW.map((stage, index) => (
+            <span key={stage} style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <span className={`chain-node ${index === FLOW.length - 1 ? 'accent' : ''}`}>{stage}</span>
+              {index < FLOW.length - 1 ? (
+                <ArrowRight size={11} color="#67748a" aria-hidden />
+              ) : null}
+            </span>
+          ))}
+        </div>
+
+        <div className="hero-actions">
+          <Link href="/workspace" className="btn btn-primary">
+            Run the pipeline
+            <ArrowRight size={14} aria-hidden />
+          </Link>
+          <Link href="/live" className="btn btn-secondary">
+            <Activity size={14} aria-hidden />
+            Inspect stage trace
+          </Link>
+          {modelBadge}
+        </div>
+
+        <div className="hero-meta">
+          <div>
+            <span>Configured model</span>
+            <b>{settings?.ollama_model ?? '—'}</b>
+          </div>
+          <div>
+            <span>Top K</span>
+            <b>{settings?.top_k ?? '—'}</b>
+          </div>
+          <div>
+            <span>Similarity threshold</span>
+            <b>{settings ? settings.similarity_threshold.toFixed(2) : '—'}</b>
+          </div>
+          <div>
+            <span>Recovery bound</span>
+            <b>{settings ? `${settings.max_recovery_attempts} attempts` : '—'}</b>
+          </div>
+          <div>
+            <span>Embedding backend</span>
+            <b>{settings?.embedding_model ?? '—'}</b>
+          </div>
+        </div>
+      </section>
+
+      <div className="stat-grid">
+        <StatCard
+          label="Documents indexed"
+          value={formatNumber(stats?.documents)}
+          icon={BookOpen}
+          note="PDF · TXT · DOCX"
+          loading={loading}
+        />
+        <StatCard
+          label="Total chunks"
+          value={formatNumber(stats?.chunks)}
+          icon={Layers}
+          note={`${stats?.average_chunks_per_document ?? 0} avg / document`}
+          loading={loading}
+        />
+        <StatCard
+          label="Queries processed"
+          value={formatNumber(stats?.queries)}
+          icon={MessageSquare}
+          note="Stored in query history"
+          loading={loading}
+        />
+        <StatCard
+          label="Claims verified"
+          value="—"
+          icon={ShieldCheck}
+          note="Claim counts are not persisted yet"
+          loading={loading}
+          unavailable
+        />
+        <StatCard
+          label="Unsupported claims"
+          value="—"
+          icon={ShieldAlert}
+          note="Recorded per run, not aggregated yet"
+          loading={loading}
+          unavailable
+        />
+        <StatCard
+          label="Recovery attempts"
+          value={formatNumber(stats?.recovery_attempts)}
+          icon={RefreshCw}
+          note="Bounded reformulation retries"
+          loading={loading}
+        />
+        <StatCard
+          label="Successful recoveries"
+          value={formatNumber(stats?.successful_recoveries)}
+          icon={CheckCircle2}
+          note="Validated after ≥ 1 retry"
+          loading={loading}
+        />
+        <StatCard
+          label="Abstentions"
+          value={formatNumber(stats?.insufficient_evidence)}
+          icon={ShieldAlert}
+          note="Insufficient evidence withheld"
+          loading={loading}
+        />
+      </div>
+
+      <p className="note" style={{ marginBottom: 18 }}>
+        Claim-level totals show an honest “—” because claims and recovery traces are not persisted
+        per run in this checkpoint. Every other figure is aggregated from stored documents and runs.
+      </p>
+
+      <div className="split" style={{ marginBottom: 16 }}>
+        <Card
+          className="rise rise-1"
+          title="Query volume"
+          description="Runs recorded per day over the last 7 days."
+          actions={
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => void refresh()}>
+              <RefreshCw size={13} aria-hidden />
+              Refresh
+            </button>
+          }
+        >
+          {loading ? (
+            <LoadingLines lines={5} />
+          ) : history.length ? (
+            <>
+              <ActivityChart data={activity} />
+              <div className="chart-legend">
+                <span>
+                  <i style={{ background: '#8ea5ff' }} /> Questions asked
+                </span>
+                <span>
+                  <i style={{ background: '#3ddcae' }} /> Validated answers
+                </span>
+              </div>
+            </>
+          ) : (
+            <EmptyState
+              title="No recorded runs yet"
+              description="Ask a question in the AI workspace and its outcome will appear here."
+            >
+              <Link href="/workspace" className="btn btn-secondary btn-sm">
+                Open AI workspace
+              </Link>
+            </EmptyState>
+          )}
+        </Card>
+
+        <Card
+          className="rise rise-2"
+          title="Reliability distribution"
+          description="Final decision stored for every recorded run."
+        >
+          {loading ? (
+            <LoadingLines lines={4} />
+          ) : statusCounts.length ? (
+            <div className="stack" style={{ gap: 12 }}>
+              <StatusChart data={statusCounts} />
+              <Meter
+                label="Fully validated runs"
+                value={validatedShare}
+                detail={`${validated} / ${totalRuns}`}
+                tone="green"
+              />
+              <Meter
+                label="Abstained for insufficient evidence"
+                value={abstainedShare}
+                detail={`${abstained} / ${totalRuns}`}
+                tone="amber"
+              />
+            </div>
+          ) : (
+            <EmptyState title="No outcomes recorded" description="Run a question to create the first decision." />
+          )}
+        </Card>
+      </div>
+
+      <div className="split" style={{ marginBottom: 16 }}>
+        <Card
+          className="rise rise-1"
+          title="Activity timeline"
+          description="The most recent pipeline operations, newest first."
+          actions={
+            <Link href="/analytics" className="btn btn-ghost btn-sm">
+              Analytics
+            </Link>
+          }
+        >
+          {loading ? (
+            <LoadingLines lines={5} />
+          ) : history.length ? (
+            <div className="timeline">
+              {history.slice(0, 6).map((row) => (
+                <div className="timeline-item" key={row.id}>
+                  <span
+                    className={`timeline-dot ${
+                      row.validated ? 'ok' : row.status === 'INSUFFICIENT EVIDENCE' ? 'warn' : ''
+                    }`}
+                  >
+                    <Clock3 size={10} aria-hidden />
+                  </span>
+                  <div>
+                    <div className="timeline-head">
+                      <span className="timeline-title">{row.question}</span>
+                      <StatusBadge status={row.status} />
+                    </div>
+                    <div className="timeline-msg">
+                      {formatDateTime(row.created_at)} · {row.recovery_attempts} recovery attempts ·{' '}
+                      {row.validated ? 'all claims supported' : 'not fully validated'}
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <EmptyState
+              title="Nothing recorded yet"
+              description="Query history is written by the backend each time a question completes."
+            />
+          )}
+        </Card>
+
+        <Card
+          className="rise rise-2"
+          title="Latest query"
+          description={lastRunAt ? `Completed ${formatDateTime(lastRunAt)}` : 'Run a question to inspect it here.'}
+        >
+          {lastRun ? (
+            <div className="stack" style={{ gap: 12 }}>
+              <div className="answer-head">
+                <StatusBadge status={lastRun.reliability.status} />
+                <Badge tone={lastRun.provider === 'ollama' ? 'accent' : 'neutral'}>
+                  {lastRun.provider === 'ollama'
+                    ? `Live LLM · ${settings?.ollama_model ?? 'configured model'}`
+                    : lastRun.provider === 'deterministic_demo'
+                      ? 'Deterministic demo'
+                      : 'No generation'}
+                </Badge>
+              </div>
+              <p style={{ fontSize: 12.5, color: 'var(--text-2)' }}>{lastRun.question}</p>
+              <div className="row-wrap">
+                <span className="chip">
+                  Claims <b>{lastRun.claims.length}</b>
+                </span>
+                <span className="chip">
+                  Sources <b>{lastRun.chunks.length}</b>
+                </span>
+                <span className="chip">
+                  Recovery <b>{lastRun.recovery_attempts}</b>
+                </span>
+                <span className="chip">
+                  Coverage <b>{percent(lastRun.reliability.evidence_coverage)}</b>
+                </span>
+              </div>
+              <div className="row-wrap">
+                <Link href="/verification" className="btn btn-secondary btn-sm">
+                  Inspect claims
+                </Link>
+                <Link href="/recovery" className="btn btn-ghost btn-sm">
+                  Recovery log
+                </Link>
+                <Link href="/live" className="btn btn-ghost btn-sm">
+                  Stage trace
+                </Link>
+              </div>
+            </div>
+          ) : (
+            <EmptyState
+              icon={Sparkles}
+              title="No run in this session"
+              description="Answers, claim labels and recovery traces appear here after a question completes."
+            >
+              <Link href="/workspace" className="btn btn-secondary btn-sm">
+                Ask the first question
+              </Link>
+            </EmptyState>
+          )}
+        </Card>
+      </div>
+
+      <div className="split" style={{ marginBottom: 16 }}>
+        <Card
+          className="rise rise-1"
+          title="Recent AI operations"
+          description="Stored runs with their decision, recovery count and validation flag."
+        >
+          {loading ? (
+            <LoadingLines lines={5} />
+          ) : history.length ? (
+            <div className="table-wrap">
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th scope="col">Question</th>
+                    <th scope="col">Decision</th>
+                    <th scope="col">Recovery</th>
+                    <th scope="col">Recorded</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {history.slice(0, 6).map((row) => (
+                    <tr key={row.id}>
+                      <td>
+                        <span className="row-title">{row.question}</span>
+                      </td>
+                      <td>
+                        <StatusBadge status={row.status} />
+                      </td>
+                      <td className="num">{row.recovery_attempts}</td>
+                      <td className="num">{formatDateTime(row.created_at)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <EmptyState title="No operations recorded" />
+          )}
+        </Card>
+
+        <Card
+          className="rise rise-2"
+          title="System health"
+          description="Live checks against the running backend."
+          actions={
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => void refresh()}>
+              <RefreshCw size={13} aria-hidden />
+              Recheck
+            </button>
+          }
+        >
+          <div className="health">
+            <div className="health-row">
+              <span className={`health-dot ${error ? 'down' : loading ? 'warn' : 'ok'}`} aria-hidden />
+              <span className="health-name">FastAPI backend</span>
+              <span className="health-value">{error ? 'unreachable' : loading ? 'checking…' : 'connected'}</span>
+            </div>
+            <div className="health-row">
+              <span
+                className={`health-dot ${
+                  !ollama ? 'warn' : ollama.reachable ? 'ok' : 'down'
+                }`}
+                aria-hidden
+              />
+              <span className="health-name">Ollama endpoint</span>
+              <span className="health-value">
+                {!ollama ? 'unknown' : ollama.reachable ? 'reachable' : 'unreachable'}
+              </span>
+            </div>
+            <div className="health-row">
+              <span
+                className={`health-dot ${
+                  !ollama ? 'warn' : ollama.model_available ? 'ok' : 'warn'
+                }`}
+                aria-hidden
+              />
+              <span className="health-name">Configured model</span>
+              <span className="health-value">{settings?.ollama_model ?? '—'}</span>
+            </div>
+            <div className="health-row">
+              <span className="health-dot ok" aria-hidden />
+              <span className="health-name">Retrieval index</span>
+              <span className="health-value">
+                {formatNumber(stats?.documents)} docs · {formatNumber(stats?.chunks)} chunks
+              </span>
+            </div>
+            <div className="health-row">
+              <span className="health-dot warn" aria-hidden />
+              <span className="health-name">Embeddings</span>
+              <span className="health-value">lexical only · semantic pending</span>
+            </div>
+            <div className="health-row">
+              <span className="health-dot ok" aria-hidden />
+              <span className="health-name">Runtime overrides</span>
+              <span className="health-value">
+                {settings?.overridden_fields?.length ?? 0} saved field
+                {(settings?.overridden_fields?.length ?? 0) === 1 ? '' : 's'}
+              </span>
+            </div>
+          </div>
+          <div className="row-wrap" style={{ marginTop: 12 }}>
+            <Badge tone={error ? 'danger' : 'success'} dot>
+              {error ? 'Backend offline' : 'Local-first stack'}
+            </Badge>
+            <Badge tone="neutral">
+              <Database size={11} aria-hidden /> SQLite
+            </Badge>
+            <Badge tone="neutral">
+              <Server size={11} aria-hidden /> FastAPI
+            </Badge>
+            <Badge tone="neutral">
+              <Cpu size={11} aria-hidden /> Ollama
+            </Badge>
+          </div>
+        </Card>
+      </div>
+
+      <Card
+        className="rise rise-1"
+        title="Knowledge base"
+        description={`${formatNumber(documents.length)} documents available for retrieval.`}
+        actions={
+          <Link href="/knowledge" className="btn btn-secondary btn-sm">
+            Open explorer
+          </Link>
+        }
+      >
+        <div className="row-wrap" style={{ marginBottom: 14, gap: 18 }}>
+          <div className="metric-inline">
+            <b>{formatNumber(stats?.chunks)}</b>
+            <span>indexed chunks</span>
+          </div>
+          <div className="metric-inline">
+            <b>{formatNumber(stats?.documents)}</b>
+            <span>documents</span>
+          </div>
+          <div className="metric-inline">
+            <b>{stats?.average_chunks_per_document ?? 0}</b>
+            <span>avg chunks / doc</span>
+          </div>
+        </div>
+        {documents.length ? (
+          <div className="list">
+            {documents.slice(0, 4).map((document) => (
+              <div className="list-row" key={document.id}>
+                <span className="doc-icon" aria-hidden>
+                  <FileText size={14} />
+                </span>
+                <div className="grow">
+                  <div className="row-title">{document.name}</div>
+                  <div className="row-meta">
+                    {document.chunk_count} chunks · {document.status} · index {document.id.slice(0, 8)}
+                  </div>
+                </div>
+                <span className="row-badge">
+                  <Badge tone="neutral">indexed</Badge>
+                </span>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <p className="note">No documents yet. Upload files or seed the illustrative sample policies.</p>
+        )}
+        <p className="note" style={{ marginTop: 14 }}>
+          {totalRuns ? `${percent(validatedShare)} of recorded runs were fully validated.` : 'No runs recorded yet.'}{' '}
+          Page numbers are only shown when the source document contains them.
+        </p>
+      </Card>
+    </>
+  );
+}
